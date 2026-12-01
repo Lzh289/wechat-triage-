@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wechat-triage"
+version = "2.0.0"
+description = "微信未读消息优先级概览：只读、纯本地、规则可解释"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "wechat-triage contributors" }]
+keywords = ["wechat", "unread", "triage", "productivity", "local-first"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Office/Business",
+]
+dependencies = ["wechatauto-replica>=1.2.0,<2"]
+
+[project.optional-dependencies]
+dev = []
+
+[project.scripts]
+wechat-triage = "wechat_triage.__main__:main"
+wechat-triage-panel = "wechat_triage.panel:main"
+
+[tool.setuptools.packages.find]
+include = ["wechat_triage*"]
+
+[tool.setuptools.package-data]
+wechat_triage = ["web/*"]

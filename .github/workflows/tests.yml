@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.9", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # 单元测试只依赖标准库：不装 requirements.txt。
+      # 那个文件里的 wechatauto-replica 是 Windows-only，且测试用假数据源，
+      # 不需要它。这样 CI 才能在没有微信的机器上跑起来。
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Check package imports
+        run: python -c "import wechat_triage, wechat_triage.scorer, wechat_triage.pipeline, wechat_triage.store, wechat_triage.digest; print('ok', wechat_triage.__version__)"

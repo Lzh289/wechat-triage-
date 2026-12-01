@@ -1,0 +1,32 @@
+# ---- Python ----
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# ---- 运行产物 ----
+# 本地配置（可能被你填了个人信息）
+triage.json
+config.json
+# 缓存的各种微信消息（绝对不要提交！）
+wechat_triage.db
+*.db
+*.db-wal
+*.db-shm
+# 日志
+logs/
+wechatauto_logs/
+*.log
+
+# ---- 历史备份（含旧的真实 API Key，绝不能上传）----
+.legacy-backup/
+
+# ---- 其他 ----
+.tmpdemo/
+.tmpshot/
+*.tmp
+.idea/
+.vscode/
+.DS_Store

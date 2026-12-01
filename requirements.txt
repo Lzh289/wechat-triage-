@@ -1,0 +1,7 @@
+# 微信本地数据库读取（只读，不启动 UI 自动化）
+# 安装后 import 名是 wechatauto。版本敏感：微信升级后可能需要更新它。
+wechatauto-replica>=1.2.0,<2
+
+# 说明：本项目不调用任何云端 API，也不需要 requests / openai 等 HTTP 客户端。
+# 所有打分都是本地确定性规则，全部依赖见下：
+#   标准库：sqlite3 / json / http.server / threading / socket / subprocess

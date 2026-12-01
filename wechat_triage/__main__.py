@@ -1,0 +1,384 @@
+"""命令行入口：python -m wechat_triage <命令>
+
+    init        生成 config.json（不连微信）
+    collect     只采集，不打分
+    digest      采集 + 打分 + 打印未读概览
+    sessions    列出微信会话（用于填写白名单）
+    handle      把某个会话标记为已处理
+"""
+import argparse
+import json
+import logging
+import os
+import sys
+
+from . import config as cfgmod
+from .collector import Collector
+from .digest import render_text, summarize
+from .pipeline import build_sessions
+from .source import SourceError, WeChatSource
+from .store import Store
+
+DEFAULT_CONFIG = "triage.json"
+DEFAULT_DB = "wechat_triage.db"
+
+log = logging.getLogger("wechat_triage")
+
+
+def _setup_logging(level: str = "INFO") -> None:
+    logging.basicConfig(
+        level=getattr(logging, str(level).upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+
+def _console_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
+
+def _is_our_config(obj) -> bool:
+    """判断这个 JSON 是不是本程序的配置。
+
+    本工作区里可能还躺着旧「自动回复」项目的 config.json（结构完全不同），
+    它的 auto_reply / wechat / logging 段落本程序并不认识。误把它当配置
+    加载会得到一个「全是默认值」的结果，用户却以为设置生效了——所以要显式挡住。
+    """
+    return isinstance(obj, dict) and ("onboarding" in obj or "labels" in obj)
+
+
+def _load_cfg(path: str) -> dict:
+    if not os.path.exists(path):
+        # 没有就自动建一份默认配置，省掉「先 init 再 serve」的额外一步
+        cfg = cfgmod.normalize({})
+        cfgmod.save(cfg, path)
+        print(f"已自动生成默认配置：{path}")
+        print("（可以在网页面板的「设置」里改，不用手动编辑文件）")
+        return cfg
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception as e:
+        raise SystemExit(f"[配置错误] {path} 读取失败：{e}")
+    if not _is_our_config(raw):
+        raise SystemExit(
+            f"[配置错误] {path} 存在，但不是本程序的配置（缺少 onboarding/labels 字段）。\n"
+            "  这是旧「自动回复」项目的配置文件。请二选一：\n"
+            "    1. 换一个路径： --config triage.json\n"
+            "    2. 备份后重建：ren config.json config.legacy.json　再重试"
+        )
+    try:
+        return cfgmod.normalize(raw)
+    except cfgmod.ConfigError as e:
+        raise SystemExit(f"[配置错误] {e}")
+
+
+def _open_store(path: str) -> Store:
+    return Store(path)
+
+
+def _build_collector(args, cfg):
+    source = WeChatSource(db_dir=args.db_dir)
+    store = _open_store(args.db)
+    return Collector(source, store, cfg), store
+
+
+# ---------------- 命令 ----------------
+def cmd_init(args) -> int:
+    path = args.config
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+        except Exception:
+            existing = None
+        if _is_our_config(existing):
+            if not args.force:
+                print(f"{path} 已存在，未覆盖（加 --force 可重建）。")
+                return 0
+        else:
+            print(f"[拒绝] {path} 存在但不是本程序的配置（缺少 onboarding/labels 字段）。")
+            print("       为免误删其他文件，已中止。如确认要覆盖请加 --force。")
+            return 1
+
+    cfg = cfgmod.normalize({})
+    cfgmod.save(cfg, path)
+    print(f"已生成 {path}")
+    print()
+    print("下一步：")
+    print("  1. 编辑该文件，把联系人/群填进 assignments 并指定标签，例如：")
+    print('       "assignments": { "王总": "老板", "老妈": "家人" }')
+    print("  2. 运行 python -m wechat_triage sessions   看清微信里的会话名")
+    print("  3. 运行 python -m wechat_triage digest")
+    return 0
+
+
+def cmd_sessions(args) -> int:
+    source = WeChatSource(db_dir=args.db_dir)
+    try:
+        source.connect()
+        self_info = source.self_info()
+        sessions = source.sessions(limit=args.limit)
+    except SourceError as e:
+        print(f"[无法读取微信数据] {e}")
+        return 1
+
+    print(f"当前账号：{self_info.get('nickname') or '(未知)'}  "
+          f"(wxid={self_info.get('username') or '?'})")
+    print(f"共 {len(sessions)} 个会话：\n")
+    for i, s in enumerate(sessions, 1):
+        tag = "[群]" if s["is_group"] else "    "
+        unread = f"{s['unread']:>3} 未读" if s["unread"] else "       "
+        print(f"  {i:>3}. {tag} {s['name']:<24} {unread}  {s['username']}")
+    print("\n把想要的会话名填进 config.json 的 scope.contacts / scope.groups，")
+    print("（默认 \"*\" 表示全部）。然后到 assignments 里给它们指定标签。")
+    return 0
+
+
+def cmd_collect(args) -> int:
+    cfg = _load_cfg(args.config)
+    collector, store = _build_collector(args, cfg)
+    try:
+        stats = collector.sync(
+            session_limit=args.session_limit,
+            per_session=args.per_session,
+            force=args.force,
+        )
+    except SourceError as e:
+        store.close()
+        print(f"[无法读取微信数据] {e}")
+        print("请确认：微信 PC 端已登录；依赖已安装（pip install -r requirements.txt）")
+        return 1
+
+    print("采集完成：")
+    for k, v in stats.items():
+        if k == "跳过类型":
+            if v:
+                detail = "、".join(f"{t}×{n}" for t, n in v.items())
+                print(f"  {k}: {detail}")
+        else:
+            print(f"  {k}: {v}")
+    print(f"  库统计: {store.stats()}")
+    store.close()
+    return 0
+
+
+def cmd_digest(args) -> int:
+    cfg = _load_cfg(args.config)
+    collector, store = _build_collector(args, cfg)
+    try:
+        if not args.no_collect:
+            try:
+                stats = collector.sync(
+                    session_limit=args.session_limit,
+                    per_session=args.per_session,
+                    force=False,
+                )
+                if stats["非文本跳过"]:
+                    detail = "、".join(f"{t}×{n}" for t, n in stats["跳过类型"].items())
+                    print(f"[提示] 另有 {stats['非文本跳过']} 条非文本消息暂未识别（{detail}）")
+            except SourceError as e:
+                print(f"[采集失败，改用已有数据] {e}")
+
+        sessions = build_sessions(store, cfg)
+        print(render_text(sessions))
+        print("\n" + "-" * 60)
+        s = summarize(sessions)
+        print(f"P0 {s['P0']} · P1 {s['P1']} · P2 {s['P2']} · P3 {s['P3']} "
+              f"· 未处理 {s['总未读']} 条")
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_handle(args) -> int:
+    store = _open_store(args.db)
+    try:
+        username = store.resolve(args.session)
+        store.ignore_session(username)
+        print(f"已在本机忽略该会话当前未读（会话：{args.session}）")
+        print("注意：微信里仍然算未读；有新消息时会重新出现。")
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_serve(args) -> int:
+    cfg = _load_cfg(args.config)
+    store = _open_store(args.db)
+    try:
+        from .server import serve
+        # 采集放后台：全量采集要一分钟，不能让人对着空窗口等
+        serve(store, args.config, port=args.port,
+              open_browser=not args.no_browser,
+              background_collect=not args.no_collect)
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_import_tags(args) -> int:
+    """把微信联系人标签导入成本程序的标签与分配。"""
+    cfg = _load_cfg(args.config)
+    store = _open_store(args.db)
+    try:
+        source = WeChatSource(db_dir=args.db_dir)
+        try:
+            source.connect()
+            tags = source.contact_labels()
+        except SourceError as e:
+            print(f"[无法读取微信数据] {e}")
+            return 1
+        if not tags:
+            print("没有读到任何联系人标签。")
+            return 0
+
+        store.replace_contact_tags(tags)
+
+        # 会话 username → 显示名，用来把标签落到会话上
+        names = {s["username"]: s["name"] for s in store.sessions()}
+
+        labels = cfg.setdefault("labels", {})
+        assignments = cfg.setdefault("assignments", {})
+        mapping = cfg.get("tag_mapping") or {}
+
+        created, assigned = [], []
+        for username, tag_list in tags.items():
+            if username not in names:
+                continue                      # 没有会话的纯联系人，先不管
+            # 严格按微信里用户自己的标签顺序取第一个：
+            # 「舅舅」的标签是 "1,4"（舅舅 + 非同学），应当归到「舅舅」。
+            # 不能因为「非同学」先被别的联系人创建就退而求其次——那样家人会被
+            # 分到一个泛标签上，排序全乱。
+            target = None
+            for tag in tag_list:
+                if tag in mapping:
+                    target = mapping[tag]
+                    break
+            if target is None:
+                target = tag_list[0]          # 用微信标签原名
+            if target not in labels:
+                labels[target] = {"base": 50, "sla_minutes": 240}
+                created.append(target)
+            assignments[username] = target
+            assigned.append((names[username], target))
+
+        if args.dry_run:
+            print(f"[预演] 将新建 {len(created)} 个标签，分配 {len(assigned)} 个会话：")
+            for name, target in assigned[:30]:
+                print(f"   {name}  ->  {target}")
+            if len(assigned) > 30:
+                print(f"   …还有 {len(assigned) - 30} 个")
+            return 0
+
+        cfgmod.save(cfg, args.config)
+        print(f"已导入微信标签：{len(tags)} 个联系人带标签")
+        if created:
+            print(f"  新建标签 {len(created)} 个：{'、'.join(created)}")
+        print(f"  分配会话 {len(assigned)} 个")
+        for name, target in assigned[:20]:
+            print(f"     {name}  ->  {target}")
+        if len(assigned) > 20:
+            print(f"     …还有 {len(assigned) - 20} 个")
+        print()
+        print("下一步：到设置页给这些标签调「基础分」和「回复时限」——")
+        print("        新建的标签默认是 base=50 / 240 分钟，需要你按关系远近改。")
+    finally:
+        store.close()
+    return 0
+
+
+# ---------------- 入口 ----------------
+def cmd_panel(args) -> int:
+    """一键启动：起服务 + 打开应用窗口，关窗即退出（等同 start.bat）。"""
+    from .panel import main as panel_main
+
+    argv = ["--config", args.config, "--db", args.db, "--port", str(args.port)]
+    if args.no_browser:
+        argv.append("--no-browser")
+    if args.no_collect:
+        argv.append("--no-collect")
+    return panel_main(argv) or 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    # 全局参数同时挂到主解析器和每个子命令上，这样
+    # `wechat_triage --config x digest` 和 `wechat_triage digest --config x` 都能用。
+    # 子命令那份用 SUPPRESS 作默认值，避免它把主解析器已经解析到的值覆盖成 None。
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=argparse.SUPPRESS)
+    common.add_argument("--db", default=argparse.SUPPRESS)
+    common.add_argument("--db-dir", default=argparse.SUPPRESS)
+    common.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    p = argparse.ArgumentParser(
+        prog="wechat_triage", description="微信未读消息识别与优先级概览（只读、本地）"
+    )
+    p.add_argument("--config", default=DEFAULT_CONFIG, help="配置文件路径")
+    p.add_argument("--db", default=DEFAULT_DB, help="本地缓存数据库路径")
+    p.add_argument("--db-dir", default=None, help="微信数据库目录（一般自动探测）")
+    p.add_argument("--verbose", action="store_true", help="打印调试日志")
+    sub = p.add_subparsers(dest="command")
+
+    sp = sub.add_parser("init", parents=[common], help="生成默认配置文件")
+    sp.add_argument("--force", action="store_true", help="覆盖已存在的配置")
+    sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser("sessions", parents=[common], help="列出微信会话")
+    sp.add_argument("--limit", type=int, default=500)
+    sp.set_defaults(func=cmd_sessions)
+
+    sp = sub.add_parser("collect", parents=[common], help="只采集，不打分")
+    sp.add_argument("--session-limit", type=int, default=500)
+    sp.add_argument("--per-session", type=int, default=300)
+    sp.add_argument("--force", action="store_true", help="忽略增量检查，全量拉取")
+    sp.set_defaults(func=cmd_collect)
+
+    sp = sub.add_parser("digest", parents=[common], help="采集并打印未读概览")
+    sp.add_argument("--session-limit", type=int, default=500)
+    sp.add_argument("--per-session", type=int, default=300)
+    sp.add_argument("--no-collect", action="store_true", help="只用已有数据打分")
+    sp.set_defaults(func=cmd_digest)
+
+    sp = sub.add_parser("handle", parents=[common], help="把会话标记为已处理")
+    sp.add_argument("session", help="会话显示名")
+    sp.set_defaults(func=cmd_handle)
+
+    sp = sub.add_parser("serve", parents=[common], help="启动网页面板")
+    sp.add_argument("--port", type=int, default=8765)
+    sp.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    sp.add_argument("--no-collect", action="store_true", help="启动时不采集")
+    sp.set_defaults(func=cmd_serve)
+
+    sp = sub.add_parser("panel", parents=[common],
+                        help="一键启动：应用窗口 + 关窗即退出（等同 start.bat）")
+    sp.add_argument("--port", type=int, default=8765)
+    sp.add_argument("--no-browser", action="store_true", help="不打开浏览器窗口")
+    sp.add_argument("--no-collect", action="store_true", help="启动时不采集")
+    sp.set_defaults(func=cmd_panel)
+
+    sp = sub.add_parser("import-tags", parents=[common],
+                        help="从微信联系人标签导入标签与分配")
+    sp.add_argument("--dry-run", action="store_true", help="只看结果，不写入配置")
+    sp.set_defaults(func=cmd_import_tags)
+    return p
+
+
+def main(argv=None) -> int:
+    _console_utf8()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _setup_logging("DEBUG" if args.verbose else "INFO")
+
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    return args.func(args) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
