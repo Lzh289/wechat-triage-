@@ -24,7 +24,13 @@
 
 ### 前端
 
-- 顶栏加一行装饰标语 *For better communication*。
+- 顶栏改成两行：主标题下面一行装饰标语 *For better communication*
+  （13px、字距 0.16em、斜体灰）。
+- **新增开场动画**：约 1.5 秒，标题淡入 → 细线展开 → 标语浮现 → 整体淡出。
+  动画全由 CSS 驱动，JS 只负责插入/移除节点，带 2.5 秒兜底清理，
+  且 `pointer-events: none` 全程不挡点击。
+- 卡片依次浮现（每张错开 32ms，最多 8 张）。
+- 尊重系统「减少动态效果」：`prefers-reduced-motion` 下动效全部关闭。
 
 ### 其他
 
