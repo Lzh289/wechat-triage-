@@ -11,6 +11,8 @@
 
 *左栏「谁在等我」，右栏「群里哪几条值得看」；每条都能展开看分数是怎么算出来的。*
 
+**目录**　[怎么用（三分钟）](#怎么用三分钟) · [界面](#界面) · [工作原理](#工作原理) · [配置](#配置) · [命令行](#命令行) · [已知限制](#已知限制)
+
 ---
 
 ## 为什么做这个
@@ -41,34 +43,73 @@
 
 ---
 
-## 快速开始
+## 怎么用（三分钟）
 
-需要 Windows + 微信 PC 4.x（已登录）+ Python 3.9+。
+### 0. 准备
+
+| 需要 | 说明 |
+|---|---|
+| Windows 10 / 11 | 依赖微信 PC 端的进程与数据库布局 |
+| 微信 PC 版 4.x | **保持登录状态**（程序要从进程内存里取数据库密钥） |
+| Python 3.10+ | [下载](https://www.python.org/downloads/)，安装时勾选 **Add python.exe to PATH** |
+
+### 1. 下载
 
 ```bat
-:: 1. 建虚拟环境并装依赖
+git clone https://github.com/Lzh289/wechat-triage-.git
+cd wechat-triage-
+```
+
+没装 git 也可以：在仓库页面点 **Code → Download ZIP**，解压后进入该目录。
+
+### 2. 安装依赖
+
+```bat
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
-:: 2.（可选）把微信里的联系人标签导入成本程序的标签
+只会装一个包 `wechatauto-replica`，它负责读微信的本地数据库。
+
+（可选）想直接沿用微信里的联系人标签：
+
+```bat
 .venv\Scripts\python.exe -m wechat_triage import-tags
+```
 
-:: 3. 双击 start.bat，或命令行启动
+### 3. 启动
+
+```bat
 start.bat
 ```
 
-启动后会弹出一个应用窗口（Edge/Chrome 的 app 模式），**关掉窗口程序就退出**。
+等价于 `.venv\Scripts\python.exe -m wechat_triage panel`。
 
-首次启动会自动采集约 1 分钟（扫描全部会话），页面会显示「采集中…」并自动刷新。
+启动后会弹出一个应用窗口（Edge / Chrome 的 app 模式），**关掉这个窗口程序就退出了**。
+首次启动会在后台自动采集，大约 1 分钟，页面显示「采集中…」并自动刷新。
 
-### 没有微信也想看效果？
+### 4. 第一次打开：先定「谁更重要」
+
+首次进入的是**设置页**，不是概览页——因为这个程序的核心规则由你决定，
+不设置就只能给你一个黑盒排序。填完点「完成设置」进入概览，之后点右上角「设置」随时改。
+
+### 5. 每天怎么用
+
+1. 双击 `start.bat`
+2. 看左栏「私聊 · 谁在等我」——那是你欠的回复
+3. 卡片点「看理由」，能看到这一分是怎么算出来的
+4. 不方便现在回的，点「本机忽略」；有新消息时会重新出现
+
+> 程序**只读**：不替你回复、不标记已读、不向任何服务器发送内容。
+
+### 没有微信也想先看效果？
 
 ```bat
 .venv\Scripts\python.exe examples\make_demo_db.py demo.db
 .venv\Scripts\python.exe -m wechat_triage serve --db demo.db --no-collect
 ```
 
-会用假数据生成一个演示库，界面完全一样。
+会用假数据生成一个演示库，界面完全一样（不含真实聊天内容）。
 
 ---
 
@@ -201,11 +242,14 @@ total = 身份分 × 0.6 + 内容分 + 上下文分 + 紧迫分 − 陈年降级
 | **macOS · 微信** | 🟡 可用（需先解密） | 打分/存储/面板完全复用，解密交给现成工具 |
 | **Windows · 企业微信** | 🟡 可用（需先解密） | 同上；加密方案不同，是 wxSQLite3 AES-128 |
 
-用 `--source` 指定数据源：
+用 `--source` 指定数据源（默认按操作系统自动判断）：
 
 ```bat
-python -m wechat_triage sessions                 :: 自动判断（默认：个人微信）
-python -m wechat_triage sessions --source wecom  :: 企业微信
+REM 个人微信（默认）
+python -m wechat_triage sessions
+
+REM 企业微信
+python -m wechat_triage sessions --source wecom
 ```
 
 ### 企业微信怎么用
@@ -219,11 +263,13 @@ python -m wechat_triage sessions --source wecom  :: 企业微信
 
 解密同样交给现成工具（[wechat-decrypt](https://atomgit.com/gcw_xlkU87N4/wechat-decrypt)）：
 
-```bash
+```bat
+REM 需要企业微信保持登录运行
 pip install pycryptodome
-python find_wxwork_keys.py      # 需企业微信保持登录运行
-python decrypt_wxwork_db.py     # 输出到 wxwork_decrypted/
+python find_wxwork_keys.py
+python decrypt_wxwork_db.py
 
+REM 用解密出来的目录跑本程序
 python -m wechat_triage digest --source wecom --db-dir <解密后的目录>
 ```
 
