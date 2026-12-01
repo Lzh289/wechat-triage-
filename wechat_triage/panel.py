@@ -19,7 +19,7 @@ import time
 from . import config as cfgmod
 from .collector import Collector
 from .server import AppState, create_server
-from .source import SourceError, WeChatSource
+from .source import SourceError
 from .store import Store
 
 DEFAULT_CONFIG = "triage.json"
@@ -77,6 +77,8 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true", help="不打开浏览器窗口")
     parser.add_argument("--no-collect", action="store_true", help="启动时不采集")
+    parser.add_argument("--db-dir", default=None,
+                        help="微信数据库目录（macOS 指向解密后的目录）")
     args = parser.parse_args(argv)
 
     # ---------------- 配置 ----------------
@@ -98,7 +100,8 @@ def main(argv=None) -> int:
         # 全量采集实测要 1 分多钟，绝不能让人对着空窗口等：
         # 先服务、先开窗，采集丢到后台线程，页面自己轮询刷新。
         port = free_port(args.port)
-        app = AppState(store, args.config)
+        app = AppState(store, args.config,
+                       {"db_dir": args.db_dir})
         httpd = create_server(app, port)
         url = f"http://127.0.0.1:{port}/"
         threading.Thread(target=httpd.serve_forever, daemon=True).start()

@@ -49,6 +49,16 @@ a { color: var(--accent); text-decoration: none; }
   letter-spacing: .01em;
 }
 
+/* 标语：装饰性的，别抢标题的注意力 */
+.topbar .tagline {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 10px;
+  letter-spacing: .06em;
+  font-style: italic;
+}
+
 .topbar .spacer { flex: 1; }
 
 .tally { display: flex; gap: 6px; flex-wrap: wrap; }

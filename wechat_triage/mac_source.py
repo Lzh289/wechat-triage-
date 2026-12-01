@@ -1,0 +1,344 @@
+"""macOS 数据源。
+
+微信 Mac 和 Windows 用的是同一套 WCDB（SQLCipher 4）加密方案，数据库结构也一致，
+所以**上层逻辑完全可以复用**：sessions / messages / unread_map / contact_labels
+的查询和 Windows 版一模一样。
+
+分工：
+
+- **解密**交给成熟工具做。市面上已有多个经过真机验证的实现
+  （wxq、wechat-decrypt、wechat-mac-export），它们从微信进程内存里扫出
+  ``x'<64hex_key><32hex_salt>'`` 格式的密钥再解页。
+  本模块**不自己实现加密**——手写 SQLCipher 页解密一旦在保留区长度或页首布局上
+  差一点，产出的不是报错而是坏数据，比不做更糟。
+
+- **本模块负责**：找到解密后的库 → 按和 Windows 完全相同的 SQL 查询 → 交给打分引擎。
+
+用法：先用上述任一工具把 ``db_storage`` 解密到一个目录，然后：
+
+    python -m wechat_triage sessions --db-dir <解密后目录>
+
+目录结构要求与微信原版一致（下面任一即可）：:
+
+    <dir>/                                      # 直接就是账号目录
+    └── db_storage/{contact,session,message_0}.db
+
+    <dir>/                                      # 或者上一层
+    └── wxid_xxx/db_storage/...
+"""
+import hashlib
+import logging
+import os
+import sqlite3
+
+from .source import SourceError, _pb_field
+
+log = logging.getLogger(__name__)
+
+SQLITE_HEADER = b"SQLite format 3\x00"
+
+# 微信 Mac 4.x 的默认数据根目录
+DB_ROOT_CANDIDATES = [
+    "~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files",
+    "~/Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat",
+    "~/Documents/xwechat_files",
+]
+
+MSG_TYPE_NAMES = {
+    1: "文本", 3: "图片", 34: "语音", 43: "视频", 47: "动画表情",
+    48: "位置", 49: "文件/链接/卡片", 10000: "系统消息",
+}
+
+
+# ---------------------------------------------------------------- 目录
+def default_db_roots() -> list:
+    return [os.path.expanduser(p) for p in DB_ROOT_CANDIDATES]
+
+
+def find_accounts(root: str) -> list:
+    """返回 root 下所有「含 db_storage 的账号目录」。root 本身是账号目录时也认。"""
+    if not root or not os.path.isdir(root):
+        return []
+    if os.path.isdir(os.path.join(root, "db_storage")):
+        return [root]
+    out = []
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name)
+        if os.path.isdir(os.path.join(path, "db_storage")):
+            out.append(path)
+    return out
+
+
+def resolve_db_dir(db_dir: str = None) -> str:
+    """找到含账号目录的上一层（和 Windows 版语义一致）。"""
+    candidates = [os.path.expanduser(db_dir)] if db_dir else default_db_roots()
+    for root in candidates:
+        if find_accounts(root):
+            return root
+    return os.path.expanduser(db_dir) if db_dir else ""
+
+
+def is_plaintext_sqlite(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(16) == SQLITE_HEADER
+    except OSError:
+        return False
+
+
+def msg_table_name(username: str) -> str:
+    """微信 4.x 的消息表名规则：``Msg_`` + md5(用户名)。"""
+    return "Msg_" + hashlib.md5(username.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- 数据源
+class MacSource:
+    """实现和 ``WeChatSource`` 相同的鸭子类型接口。"""
+
+    def __init__(self, db_dir: str = None, workdir: str = None):
+        self._db_dir = db_dir
+        self._workdir = workdir            # 保留参数，和 Windows 版签名一致
+        self._account_dir = ""
+        self._connected = False
+
+    # ---------------- 连接 ----------------
+    def connect(self):
+        if self._connected:
+            return
+        root = resolve_db_dir(self._db_dir)
+        accounts = find_accounts(root)
+        if not accounts:
+            raise SourceError(
+                "没找到微信 Mac 的数据库目录。\n"
+                "默认位置：~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files\n"
+                "若数据库已解密到别处，用 --db-dir 指向它。"
+            )
+        self._account_dir = accounts[0]
+        base = os.path.join(self._account_dir, "db_storage")
+
+        dbs = []
+        for dirpath, dirs, names in os.walk(base):
+            dirs[:] = [d for d in dirs if d != "migrate"]
+            for name in names:
+                if name.endswith(".db") and not name.endswith(("-wal", "-shm")):
+                    dbs.append(os.path.join(dirpath, name))
+        if not dbs:
+            raise SourceError(f"{base} 里没有任何 .db 文件。")
+
+        # 微信原版库是加密的，开头不是 SQLite 头。这里明确区分，
+        # 免得后面 sqlite3 报一个不知所云的 "file is not a database"。
+        encrypted = [p for p in dbs if not is_plaintext_sqlite(p)]
+        if encrypted:
+            raise SourceError(
+                "数据库还是加密状态（开头不是 SQLite 头），需要先解密。\n"
+                "macOS 上取密钥要读微信进程内存（且微信需重新签名），建议用现成工具：\n"
+                "  · wxq（pip 安装，支持 macOS/Windows/Linux）\n"
+                "  · wechat-decrypt / wechat-mac-export（GitHub）\n"
+                "解密出 db_storage 目录后，用 --db-dir <目录> 重新运行。\n"
+                f"例如：{os.path.relpath(encrypted[0], base)} 仍然是密文。"
+            )
+        self._connected = True
+        log.info("macOS 数据源就绪：%s（%d 个库）",
+                 os.path.basename(self._account_dir), len(dbs))
+
+    def _open(self, rel_suffix: str) -> sqlite3.Connection:
+        """打开 db_storage 下某个库（按路径后缀匹配）。"""
+        self.connect()
+        base = os.path.join(self._account_dir, "db_storage")
+        for dirpath, _, names in os.walk(base):
+            for name in names:
+                path = os.path.join(dirpath, name)
+                if name.endswith(".db") and path.replace("\\", "/").endswith(rel_suffix):
+                    conn = sqlite3.connect(path)
+                    conn.row_factory = sqlite3.Row
+                    return conn
+        raise SourceError(f"没有找到 {rel_suffix}")
+
+    def _all_message_conns(self) -> list:
+        self.connect()
+        base = os.path.join(self._account_dir, "db_storage", "message")
+        conns = []
+        if os.path.isdir(base):
+            for name in sorted(os.listdir(base)):
+                if name.endswith(".db") and not name.endswith(("-wal", "-shm")):
+                    try:
+                        conn = sqlite3.connect(os.path.join(base, name))
+                        conn.row_factory = sqlite3.Row
+                        conns.append(conn)
+                    except sqlite3.Error:
+                        continue
+        return conns
+
+    # ---------------- 查询 ----------------
+    def self_info(self) -> dict:
+        try:
+            conn = self._open("contact.db")
+        except SourceError:
+            return {"username": "", "nickname": ""}
+        try:
+            row = conn.execute(
+                "SELECT username, nick_name, remark FROM contact "
+                "WHERE local_type=1 AND username NOT LIKE 'gh_%' "
+                "AND username NOT LIKE '%@chatroom' ORDER BY id LIMIT 1"
+            ).fetchone()
+            if row:
+                return {"username": row["username"],
+                        "nickname": row["nick_name"] or row["remark"] or ""}
+            return {"username": "", "nickname": ""}
+        finally:
+            conn.close()
+
+    def sessions(self, limit: int = 500) -> list:
+        conn = self._open("session.db")
+        try:
+            rows = conn.execute(
+                "SELECT username, unread_count, last_timestamp FROM SessionTable "
+                "WHERE is_hidden=0 ORDER BY sort_timestamp DESC LIMIT ?", (limit,)
+            ).fetchall()
+        finally:
+            conn.close()
+
+        names = {}
+        try:
+            c = self._open("contact.db")
+            try:
+                for r in c.execute("SELECT username, nick_name, remark FROM contact"):
+                    if r["username"]:
+                        names[r["username"]] = r["remark"] or r["nick_name"] or r["username"]
+            finally:
+                c.close()
+        except SourceError:
+            pass
+
+        out = []
+        for r in rows:
+            u = r["username"] or ""
+            if not u:
+                continue
+            out.append({
+                "username": u,
+                "name": names.get(u, u),
+                "is_group": u.endswith("@chatroom"),
+                "unread": int(r["unread_count"] or 0),
+                "last_time": float(r["last_timestamp"] or 0),
+            })
+        return out
+
+    def messages(self, username: str, limit: int = 300) -> list:
+        table = msg_table_name(username)
+        conns = self._all_message_conns()
+        try:
+            rows = []
+            for conn in conns:
+                try:
+                    hit = conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                        (table,)
+                    ).fetchone()
+                except sqlite3.Error:
+                    continue
+                if not hit:
+                    continue
+                try:
+                    rows = conn.execute(
+                        f"SELECT local_id, local_type, real_sender_id, create_time, "
+                        f"message_content, sort_seq FROM {table} "
+                        f"ORDER BY sort_seq DESC LIMIT ?", (limit,)
+                    ).fetchall()
+                except sqlite3.Error as e:
+                    log.warning("读取 %s 失败：%s", table, e)
+                break                      # 表只会出现在一个库里
+            if not rows:
+                return []
+            sender_index = self._sender_index()
+            out = []
+            for r in rows:
+                content = r["message_content"]
+                if isinstance(content, (bytes, bytearray)):
+                    try:
+                        content = bytes(content).decode("utf-8", "ignore")
+                    except Exception:
+                        content = ""
+                mtype = r["local_type"] or 0
+                sender_id = int(r["real_sender_id"] or 0)
+                out.append({
+                    "local_id": r["local_id"],
+                    "type": MSG_TYPE_NAMES.get(mtype, "其他"),
+                    "sender_id": sender_id,
+                    "sender_username": sender_index.get(sender_id, ""),
+                    "create_time": float(r["create_time"] or 0),
+                    "content": content,
+                    "sort_seq": int(r["sort_seq"] or 0),
+                })
+            return out
+        finally:
+            for c in conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+
+    def _sender_index(self) -> dict:
+        try:
+            conn = self._open("message_resource.db")
+        except SourceError:
+            return {}
+        try:
+            return {int(rid): (u or "") for rid, u in
+                    conn.execute("SELECT rowid, user_name FROM SenderName2Id")}
+        except sqlite3.Error:
+            return {}
+        finally:
+            conn.close()
+
+    def unread_map(self) -> dict:
+        try:
+            conn = self._open("session.db")
+        except SourceError:
+            return {}
+        try:
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name LIKE 'SessionUnreadListTable%'")]
+            out = {}
+            for t in tables:
+                for r in conn.execute(
+                    f"SELECT n.user_name AS name, u.local_id AS lid FROM {t} u "
+                    f"JOIN Name2Id n ON n.rowid = u.username_id "
+                    f"WHERE n.user_name IS NOT NULL AND u.local_id IS NOT NULL"
+                ):
+                    out.setdefault(r["name"], set()).add(int(r["lid"]))
+            return out
+        except sqlite3.Error as e:
+            log.warning("读取未读清单失败：%s", e)
+            return {}
+        finally:
+            conn.close()
+
+    def contact_labels(self) -> dict:
+        try:
+            conn = self._open("contact.db")
+        except SourceError:
+            return {}
+        try:
+            names = {str(r["label_id_"]): r["label_name_"]
+                     for r in conn.execute("SELECT label_id_, label_name_ FROM contact_label")
+                     if r["label_name_"]}
+            out = {}
+            for r in conn.execute(
+                "SELECT username, extra_buffer FROM contact "
+                "WHERE extra_buffer IS NOT NULL AND length(extra_buffer) > 0"
+            ):
+                ids = _pb_field(bytes(r["extra_buffer"]), 30)
+                if not ids:
+                    continue
+                tags = [names.get(p.strip()) for p in ids.decode("utf-8", "ignore").split(",")]
+                tags = [t for t in tags if t]
+                if tags:
+                    out[r["username"]] = tags
+            return out
+        except sqlite3.Error as e:
+            log.warning("读取联系人标签失败：%s", e)
+            return {}
+        finally:
+            conn.close()

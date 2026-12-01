@@ -189,6 +189,52 @@ total = 身份分 × 0.6 + 内容分 + 上下文分 + 紧迫分 − 陈年降级
 
 ---
 
+## 平台支持
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| **Windows** | ✅ 完整 | 直接读微信 PC 4.x 本地库，密钥自动提取 |
+| **macOS** | 🟡 可用（需先解密） | 打分/存储/面板**完全复用**，解密交给现成工具 |
+
+### macOS 怎么用
+
+微信 Mac 和 Windows 用的是同一套 WCDB（SQLCipher 4）加密方案，库结构也一致，
+所以本项目除了「取密钥 + 解密」这一步，其余代码是跨平台的——CI 里 3 个 Ubuntu
+任务全绿就是证据。
+
+用法是两步：
+
+**1. 用现成工具解密 `db_storage`**（这些实现都经过真机验证）：
+
+- [wxq](https://pypi.org/project/wxq/) —— Python 原生，支持 macOS / Windows / Linux
+- [wechat-decrypt](https://gitea.com/josephdavis/wechat-decrypt) —— 三平台密钥扫描
+- [wechat-mac-export](https://github.com/rmqg/wechat-mac-export) —— macOS 专用导出
+
+> macOS 的额外门槛：SIP 会拒绝 `task_for_pid`，所以要先给微信重新签名，
+> 才能读它的进程内存取密钥。上面几个工具都写了具体步骤。
+
+**2. 指向解密后的目录**：
+
+```bash
+python -m wechat_triage sessions --db-dir ~/解密输出目录
+python -m wechat_triage serve    --db-dir ~/解密输出目录
+```
+
+目录结构和微信原版一致（`<账号>/db_storage/{contact,session,message_0}.db`）即可，
+指到上一层或账号目录本身都认。
+
+### 为什么不在本项目里自己实现解密
+
+手写 SQLCipher 页解密，一旦在**保留区长度**或**页首布局**上差一个字节，
+产出的不是报错，而是**结构正确但内容是乱码的数据库**——这比报错糟得多。
+这类活交给经过真机验证的实现更负责任。
+
+所以本项目的做法是：解密交给成熟工具，自己只负责「读解密后的库 → 打分 → 展示」。
+如果目录里还是密文，会明确提示「需要先解密」，而不是抛出
+`file is not a database` 这种看不懂的错误。
+
+---
+
 ## 配置
 
 两种方式，改完即时生效：
@@ -259,7 +305,8 @@ python -m wechat_triage handle 王总   本机忽略某个会话的当前未读
 ```
 wechat_triage/
 ├── config.py      默认配置、深合并、校验、原子读写
-├── source.py      只读数据源（直接打开微信本地库，不启动 UI 自动化）
+├── source.py      只读数据源（Windows，直接读本地库；含按平台选择的工厂）
+├── mac_source.py  macOS 数据源（读解密后的库，查询逻辑与 Windows 一致）
 ├── collector.py   增量采集、归一化、范围过滤
 ├── store.py       SQLite：会话、消息、本机忽略状态
 ├── scorer.py      打分引擎（纯函数，可解释，零网络）
@@ -268,7 +315,7 @@ wechat_triage/
 ├── server.py      内置 HTTP（只用标准库，只绑 127.0.0.1）
 ├── panel.py       一键启动器（起服务 + 开应用窗口 + 关窗即退出）
 └── web/           前端（原生 HTML/CSS/JS，无构建步骤）
-tests/             104 个单元测试
+tests/             157 个单元测试
 examples/          离线演示与演示库生成
 ```
 

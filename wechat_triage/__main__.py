@@ -16,7 +16,7 @@ from . import config as cfgmod
 from .collector import Collector
 from .digest import render_text, summarize
 from .pipeline import build_sessions
-from .source import SourceError, WeChatSource
+from .source import SourceError, open_source
 from .store import Store
 
 DEFAULT_CONFIG = "triage.json"
@@ -82,7 +82,7 @@ def _open_store(path: str) -> Store:
 
 
 def _build_collector(args, cfg):
-    source = WeChatSource(db_dir=args.db_dir)
+    source = open_source(db_dir=args.db_dir)
     store = _open_store(args.db)
     return Collector(source, store, cfg), store
 
@@ -118,7 +118,7 @@ def cmd_init(args) -> int:
 
 
 def cmd_sessions(args) -> int:
-    source = WeChatSource(db_dir=args.db_dir)
+    source = open_source(db_dir=args.db_dir)
     try:
         source.connect()
         self_info = source.self_info()
@@ -215,7 +215,8 @@ def cmd_serve(args) -> int:
         # 采集放后台：全量采集要一分钟，不能让人对着空窗口等
         serve(store, args.config, port=args.port,
               open_browser=not args.no_browser,
-              background_collect=not args.no_collect)
+              background_collect=not args.no_collect,
+              source_kwargs={"db_dir": args.db_dir})
     finally:
         store.close()
     return 0
@@ -226,7 +227,7 @@ def cmd_import_tags(args) -> int:
     cfg = _load_cfg(args.config)
     store = _open_store(args.db)
     try:
-        source = WeChatSource(db_dir=args.db_dir)
+        source = open_source(db_dir=args.db_dir)
         try:
             source.connect()
             tags = source.contact_labels()
@@ -320,7 +321,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--config", default=DEFAULT_CONFIG, help="配置文件路径")
     p.add_argument("--db", default=DEFAULT_DB, help="本地缓存数据库路径")
-    p.add_argument("--db-dir", default=None, help="微信数据库目录（一般自动探测）")
+    p.add_argument("--db-dir", default=None,
+                   help="微信数据库目录（macOS 指向解密后的 db_storage 所在目录）")
     p.add_argument("--verbose", action="store_true", help="打印调试日志")
     sub = p.add_subparsers(dest="command")
 

@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 from . import config as cfgmod
 from .collector import Collector
 from .pipeline import snapshot
-from .source import SourceError, WeChatSource
+from .source import SourceError, open_source
 
 log = logging.getLogger(__name__)
 
@@ -38,11 +38,12 @@ CONTENT_TYPES = {
 class AppState:
     """服务端共享状态：一份配置 + 一个存储 + 一个（懒连接的）数据源。"""
 
-    def __init__(self, store, config_path: str):
+    def __init__(self, store, config_path: str, source_kwargs: dict = None):
         self.store = store
         self.config_path = config_path
         self.cfg = cfgmod.load(config_path)
         self.source = None
+        self.source_kwargs = dict(source_kwargs or {})
         self._lock = threading.Lock()
         # 前端点「退出程序」时置位，启动器据此收尾。
         # 这是兜底：万一浏览器关窗后进程没退（Edge 偶尔会这样），用户仍有办法彻底关掉。
@@ -79,7 +80,7 @@ class AppState:
 
     def collector(self) -> Collector:
         if self.source is None:
-            self.source = WeChatSource()
+            self.source = open_source(**self.source_kwargs)
         return Collector(self.source, self.store, self.cfg)
 
     def state_payload(self) -> dict:
@@ -213,9 +214,9 @@ def create_server(app: AppState, port: int) -> ThreadingHTTPServer:
 
 
 def serve(store, config_path: str, port: int = 8765, open_browser: bool = True,
-          background_collect: bool = False):
+          background_collect: bool = False, source_kwargs: dict = None):
     """启动面板。阻塞运行，Ctrl+C 退出。"""
-    app = AppState(store, config_path)
+    app = AppState(store, config_path, source_kwargs)
     httpd = create_server(app, port)
     url = f"http://127.0.0.1:{port}/"
     print(f"面板已启动：{url}")

@@ -97,12 +97,17 @@ class Collector:
         msg_type = row.get("type") or "文本"
         is_group = bool(session.get("is_group"))
 
-        is_self = (
-            row.get("sender_id") == 1
-            or (self.self_username and row.get("sender_username") == self.self_username)
-        )
+        # 「是不是自己发的」优先按 wxid 判断：能解析出发送者身份时以它为准，
+        # 解析不出来才退回「sender_id == 1」这个 Windows 端的编号约定。
+        # 为什么不能只用编号：real_sender_id→wxid 的映射各平台/各版本不一定相同，
+        # 在 macOS 上用真实数据测过，1 号不一定是自己，硬套会把别人的消息当自己发的。
+        sender_username = row.get("sender_username") or ""
+        if self.self_username and sender_username:
+            is_self = sender_username == self.self_username
+        else:
+            is_self = row.get("sender_id") == 1
         if is_group and not is_self:
-            content = strip_group_prefix(content, row.get("sender_username") or "")
+            content = strip_group_prefix(content, sender_username)
 
         return {
             "username": session["username"],

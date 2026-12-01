@@ -1,5 +1,38 @@
 # 更新日志
 
+## v2.1.0 — 2026-12-01
+
+### macOS 支持
+
+- 新增 `mac_source.py`：微信 Mac 的只读数据源，接口与 Windows 完全一致。
+  微信 Mac 与 Windows 用同一套 WCDB（SQLCipher 4）加密、库结构也相同，
+  因此打分 / 存储 / 面板整层直接复用。
+- **解密不自己实现**，交给现成工具（wxq、wechat-decrypt、wechat-mac-export），
+  本项目只读解密后的库。手写 SQLCipher 页解密一旦在保留区长度或页首布局上差
+  一个字节，产出的是「结构正确但内容乱码」的库，比报错危险得多。
+- 目录里若仍是密文，会明确提示「需要先解密」，而不是抛 `file is not a database`。
+- `source.open_source()` 按 `sys.platform` 自动选择数据源；所有入口统一走它。
+- `requirements.txt` 给 `wechatauto-replica` 加了 `sys_platform == "win32"` 标记，
+  macOS 上不再需要装它。
+
+### 修正「自己发的消息」判定
+
+- 原来只看 `sender_id == 1`（Windows 端编号约定）。macOS 的 `real_sender_id`
+  映射不一定遵循同一规则，实测会把别人的消息误判成自己发的、整条被丢弃。
+- 现在：能解析出发送者 wxid 时以 wxid 比对为准，解析不出才退回编号约定。
+  两个平台都更稳。
+
+### 前端
+
+- 顶栏加一行装饰标语 *For better communication*。
+
+### 其他
+
+- 测试从 140 增至 157（新增 macOS 数据源、目录发现、明文/密文识别、整链路集成）。
+- README 增加「平台支持」章节，说明 macOS 的用法与取舍。
+
+---
+
 ## v2.0.0 — 2026-12-01
 
 ### 精确未读
