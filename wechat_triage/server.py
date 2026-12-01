@@ -120,19 +120,50 @@ def _make_handler(app: AppState):
                 pass
 
         def _json(self, code: int, obj):
+            # 先把这个请求体的剩余部分读掉再回包。
+            # 否则「提前拒绝」（401/403/415/400 超大）时，服务端已关闭而客户端
+            # 还在写，客户端会拿到 ConnectionReset/Aborted —— 表现为随机失败。
+            self._drain_pending()
             self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+
+        # ---------------- 请求体的读取与丢弃 ----------------
+        MAX_JSON_BYTES = 1024 * 1024
+        DRAIN_LIMIT = 32 * MAX_JSON_BYTES      # 超过这个就不再读，直接断开
+
+        def _declared_body(self) -> int:
+            values = self.headers.get_all("Content-Length", [])
+            if len(values) != 1 or not values[0].isdigit():
+                return 0
+            return int(values[0])
+
+        def _drain_pending(self) -> None:
+            """丢弃尚未读取的请求体，避免提前关闭连接造成客户端连接重置。"""
+            remaining = max(0, self._declared_body() - getattr(self, "_body_read", 0))
+            if not remaining or remaining > self.DRAIN_LIMIT:
+                return
+            try:
+                self.connection.settimeout(5)
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                self._body_read = self._declared_body()
+            except OSError:
+                pass
 
         def _read_json(self) -> dict:
             lengths = self.headers.get_all("Content-Length", [])
             if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not lengths[0].isdigit():
                 raise ValueError("需要有效的 Content-Length")
             length = int(lengths[0])
-            if not 0 < length <= 1024 * 1024:
+            if not 0 < length <= self.MAX_JSON_BYTES:
                 raise ValueError("JSON 请求体须为 1 字节至 1 MiB")
             try:
                 self.connection.settimeout(10)
                 raw = self.rfile.read(length)
+                self._body_read = len(raw)
                 if len(raw) != length:
                     raise ValueError("请求体不完整")
                 def reject_constant(value):

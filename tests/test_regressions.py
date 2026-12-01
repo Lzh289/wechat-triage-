@@ -3,9 +3,11 @@ import copy
 import http.client
 import json
 import os
+import socket
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -17,6 +19,24 @@ from wechat_triage.pipeline import snapshot
 from wechat_triage.scorer import MessageInput, Scorer
 from wechat_triage.server import AppState, create_server, serve
 from wechat_triage.store import Store
+
+# CI runner（尤其共享 runner）的线程调度比本地慢一个量级，
+# 固定 sleep 或极短超时会让测试偶发失败。统一用「等到真的能连上」。
+HTTP_TIMEOUT = 15.0
+
+
+def wait_for_port(port, timeout=20.0):
+    """等端口真的可以建立连接；超时直接给出可读的失败信息。"""
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return
+        except OSError as e:      # 还没监听：继续等
+            last = e
+            time.sleep(0.02)
+    raise AssertionError(f"服务在 {timeout}s 内没有就绪（端口 {port}）：{last}")
 
 
 class TestCollectionRegression(StoreCase):
@@ -166,9 +186,11 @@ class TestHTTPRegression(StoreCase):
         cfgmod.save(cfgmod.normalize({"assignments": {"wxid_a": "老板"}}), self.path)
         self.app = AppState(self.store, self.path)
         self.server = create_server(self.app, 0)
-        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.port = self.server.server_address[1]
+        wait_for_port(self.port)
         self.store.upsert_session("wxid_a", "张三", False, 1, 1000)
         self.store.upsert_messages([{"username": "wxid_a", "local_id": 1,
                                      "create_time": 1000, "content": "你好"}])
@@ -176,11 +198,11 @@ class TestHTTPRegression(StoreCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
-        self.thread.join(timeout=5)
+        self.thread.join(timeout=HTTP_TIMEOUT)
         super().tearDown()
 
     def request(self, path, body=None, headers=None, token=True, raw=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=HTTP_TIMEOUT)
         h = {"Content-Type": "application/json"}
         if token:
             h["X-Triage-Token"] = self.app.api_token
@@ -279,13 +301,19 @@ class TestServeQuit(StoreCase):
     def test_quit_endpoint_stops_serve_loop(self):
         app = AppState(self.store, os.path.join(self._dir.name, "config.json"))
         server = create_server(app, 0)
+        port = server.server_address[1]
         with patch("wechat_triage.server.AppState", return_value=app), \
                 patch("wechat_triage.server.create_server", return_value=server):
+            # 关掉后台采集：这个测试只验证「退出能停掉循环」，
+            # 真去开数据源会在 CI 上多线程里抛无关的错、拖慢启动。
             worker = threading.Thread(target=serve, args=(self.store, app.config_path),
-                                      kwargs={"port": 0, "open_browser": False})
+                                      kwargs={"port": 0, "open_browser": False,
+                                              "background_collect": False},
+                                      daemon=True)
             worker.start()
             try:
-                conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+                wait_for_port(port)
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=HTTP_TIMEOUT)
                 try:
                     conn.request("POST", "/api/quit", body=b"{}", headers={
                         "Content-Type": "application/json", "X-Triage-Token": app.api_token,
@@ -295,11 +323,11 @@ class TestServeQuit(StoreCase):
                     self.assertEqual(response.status, 200)
                 finally:
                     conn.close()
-                worker.join(timeout=3)
-                self.assertFalse(worker.is_alive())
+                worker.join(timeout=HTTP_TIMEOUT)
+                self.assertFalse(worker.is_alive(), "quit 之后 serve 循环应当退出")
             finally:
                 app.quit_event.set()
-                worker.join(timeout=3)
+                worker.join(timeout=HTTP_TIMEOUT)
 
 
 class TestWeightedExplanations(unittest.TestCase):
