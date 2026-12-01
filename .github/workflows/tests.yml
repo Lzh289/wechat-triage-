@@ -12,7 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.9", "3.11", "3.12"]
+        # 3.9 已 EOL，且新版 Ubuntu runner 不再提供，最低支持 3.10
+        python-version: ["3.10", "3.11", "3.12"]
 
     steps:
       - uses: actions/checkout@v4
@@ -28,4 +29,4 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Check package imports
-        run: python -c "import wechat_triage, wechat_triage.scorer, wechat_triage.pipeline, wechat_triage.store, wechat_triage.digest; print('ok', wechat_triage.__version__)"
+        run: python -c "import wechat_triage, wechat_triage.scorer, wechat_triage.pipeline, wechat_triage.store, wechat_triage.digest, wechat_triage.source, wechat_triage.server; print('ok', wechat_triage.__version__)"
