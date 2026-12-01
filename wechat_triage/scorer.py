@@ -353,7 +353,13 @@ class Scorer:
 
         signals = [Signal(identity_note, round(identity, 1))]
         signals += content_signals
+        if content_part != content_sum:
+            signals.append(Signal("内容权重调整", round(content_part - content_sum, 1),
+                                  f"内容净分 {content_sum:g} ×{weights.get('content', 1):g}"))
         signals += context_signals
+        if context_part != context_sum:
+            signals.append(Signal("上下文权重调整", round(context_part - context_sum, 1),
+                                  f"上下文净分 {context_sum:g} ×{weights.get('context', 1):g}"))
         if urgency:
             elapsed_min = max(0.0, (now - float(msg.create_time)) / 60.0)
             overdue = " · 已逾期" if elapsed_min > sla else ""
@@ -368,6 +374,9 @@ class Scorer:
             )
 
         raw = identity + content_part + context_part + urgency - stale
+        rounding = round(raw - sum(s.delta for s in signals), 1)
+        if rounding:
+            signals.append(Signal("分项舍入修正", rounding, kind="cap"))
 
         # 「已回过」按乘数处理：减分会被关键词累加淹没，乘数不会。
         if msg.already_replied:
@@ -379,6 +388,8 @@ class Scorer:
         if raw > 100.0:
             signals.append(Signal("总分封顶", round(100.0 - raw, 1),
                                   f"原始 {raw:.0f}，上限 100", kind="cap"))
+        elif raw < 0.0:
+            signals.append(Signal("总分下限", round(-raw, 1), "最低为 0", kind="cap"))
 
         total = max(0.0, min(100.0, raw))
 

@@ -16,7 +16,10 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Topic :: Office/Business",
 ]
-dependencies = ["wechatauto-replica>=1.2.0,<2"]
+dependencies = [
+    "wechatauto-replica>=1.2.0,<2; sys_platform == 'win32'",
+    "zstandard>=0.22,<1",
+]
 
 [project.optional-dependencies]
 dev = []

@@ -70,8 +70,11 @@ function renderLabels() {
   renderAssignments();
 }
 
-function renderAssignments() {
+function renderAssignments(preferredDefault) {
   const names = labelRows.map(r => r.name).filter(Boolean);
+  const defaultSelect = document.getElementById("f-default-label");
+  const defaultName = preferredDefault || defaultSelect.value || state.config.default_label;
+  defaultSelect.innerHTML = names.map(n => `<option ${n === defaultName ? "selected" : ""}>${esc(n)}</option>`).join("");
   const opts = (sel) => names.map(n =>
     `<option ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
   const list = (state.known_sessions || []);
@@ -96,7 +99,7 @@ function renderAssignments() {
 
 function buildForm(cfg) {
   labelRows = Object.entries(cfg.labels || {}).map(([name, s]) => ({
-    name, base: s.base ?? 50, sla: s.sla_minutes ?? 240, muted: !!s.muted
+    name, base: s.base ?? 50, sla: s.sla_minutes ?? 240, muted: !!s.muted, spec: { ...s }
   }));
   assignments = { ...(cfg.assignments || {}) };
 
@@ -135,6 +138,7 @@ function buildForm(cfg) {
         <tbody id="label-rows"></tbody>
       </table>
       <button id="btn-add-label" style="margin-top:8px">+ 添加标签</button>
+      <label class="field"><span>默认标签</span><select id="f-default-label"></select></label>
     </div>
 
     <div class="section">
@@ -174,6 +178,7 @@ function buildForm(cfg) {
         <input type="text" id="f-quiet-except" style="flex:1"
                value="${esc((q.except_labels || []).join(","))}" placeholder="家人,老板">
       </label>
+    </div>
     <div class="section">
       <h2>⑥ 陈年未读</h2>
       <p class="hint">晾了很久的未读要降级——4 天没看的东西，本来就不该算急事。</p>
@@ -208,8 +213,7 @@ function readLabels() {
   });
   labelRows.forEach(r => {
     if (!r.name) return;
-    out[r.name] = { base: r.base, sla_minutes: r.sla };
-    if (r.muted) out[r.name].muted = true;
+    out[r.name] = { ...(r.spec || {}), base: r.base, sla_minutes: r.sla, muted: r.muted };
   });
   return out;
 }
@@ -224,10 +228,12 @@ function parseKeywords(text) {
 function collectConfig() {
   const except = document.getElementById("f-quiet-except").value
     .split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-  const assign = {};
-  document.querySelectorAll("[data-assign]").forEach(sel => {
-    if (sel.value) assign[sel.dataset.assign] = sel.value;
-  });
+  readAssignments();
+  const labels = readLabels();
+  const names = labelRows.map(r => r.name);
+  if (!names.length || names.some(n => !n) || new Set(names).size !== names.length) {
+    throw new Error("请至少保留一个标签，标签名不能为空或重复");
+  }
   // 从完整配置出发再覆盖本表单管理的字段：
   // 这样保存时不会把表单没管的段落（urgency / signals / msg_type_bonus …）重置掉，
   // 同时删除的标签也能真正生效（整体替换 labels，而不是深合并）。
@@ -239,8 +245,9 @@ function collectConfig() {
       mention_only: document.getElementById("f-mention-only").checked,
       base: Number(document.getElementById("f-group-base").value) || 0,
     },
-    labels: readLabels(),
-    assignments: assign,
+    labels,
+    default_label: document.getElementById("f-default-label").value,
+    assignments: { ...assignments },
     quiet_hours: {
       ...(base.quiet_hours || {}),
       enabled: document.getElementById("f-quiet-on").checked,
@@ -265,6 +272,13 @@ function collectConfig() {
   });
 }
 
+function readAssignments() {
+  assignments = {};
+  document.querySelectorAll("[data-assign]").forEach(sel => {
+    if (sel.value) assignments[sel.dataset.assign] = sel.value;
+  });
+}
+
 /* ---------------- 实时预览 ---------------- */
 let pvTimer = null;
 
@@ -273,7 +287,7 @@ async function doPreview() {
   msg.textContent = "计算中…";
   msg.className = "msg";
   try {
-    const data = await api("/api/preview", { config: collectConfig() });
+    const data = await api("/api/preview", { config: collectConfig(), replace: true });
     renderColumns(data.sessions || [], document.getElementById("preview"), { actions: false });
     msg.textContent = `${(data.sessions || []).length} 个会话`;
   } catch (e) {
@@ -289,16 +303,30 @@ function schedulePreview() {
 
 function wire() {
   document.getElementById("form").addEventListener("input", (ev) => {
+    if (ev.target.dataset.assign) readAssignments();
     if (ev.target.dataset.lb) {
+      readAssignments();
+      const oldName = labelRows[Number(ev.target.dataset.i)].name;
       readLabels();
-      if (ev.target.dataset.lb === "name") renderAssignments();
+      if (ev.target.dataset.lb === "name") {
+        const newName = labelRows[Number(ev.target.dataset.i)].name;
+        for (const key of Object.keys(assignments)) {
+          if (assignments[key] === oldName) assignments[key] = newName;
+        }
+        const oldDefault = document.getElementById("f-default-label").value;
+        renderAssignments(oldDefault === oldName ? newName : oldDefault);
+      }
     }
     schedulePreview();
   });
-  document.getElementById("form").addEventListener("change", schedulePreview);
+  document.getElementById("form").addEventListener("change", (ev) => {
+    if (ev.target.dataset.assign) readAssignments();
+    schedulePreview();
+  });
   document.getElementById("form").addEventListener("click", (ev) => {
     const del = ev.target.closest("[data-del-label]");
     if (del) {
+      readAssignments();
       readLabels();
       labelRows.splice(Number(del.dataset.delLabel), 1);
       renderLabels();
@@ -306,6 +334,7 @@ function wire() {
       return;
     }
     if (ev.target.id === "btn-add-label") {
+      readAssignments();
       readLabels();
       labelRows.push({ name: "新标签" + (labelRows.length + 1), base: 50, sla: 240, muted: false });
       renderLabels();
@@ -319,7 +348,8 @@ document.getElementById("btn-save").addEventListener("click", async () => {
   const msg = document.getElementById("save-msg");
   btn.disabled = true;
   try {
-    state = await api("/api/config", { config: collectConfig() });
+    state = await api("/api/config", { config: collectConfig(), replace: true });
+    buildForm(state.config);
     if (IS_FIRST) {
       // 首次设置完成 → 进主界面
       msg.textContent = "设置已保存，正在进入…";

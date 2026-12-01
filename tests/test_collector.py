@@ -204,7 +204,8 @@ class TestCollector(StoreCase):
         stats = self._collector(src).sync()
         self.assertEqual(stats["非文本跳过"], 2)
         self.assertEqual(stats["跳过类型"]["语音"], 1)
-        self.assertEqual(len(self.store.unhandled()), 1)
+        self.assertEqual(len(self.store.incoming()), 3, "非文本位置也必须保留")
+        self.assertEqual(build_sessions(self.store, cfgmod.normalize({}), now=1100)[0].unread, 1)
 
     def test_scope_excludes(self):
         src = FakeSource(sessions=[session(name="广告群", is_group=True)],
@@ -222,7 +223,8 @@ class TestCollector(StoreCase):
         c = self._collector(src, {"scope": {"contacts": ["张三"]}})
         stats = c.sync()
         self.assertEqual(stats["会话扫描"], 1)
-        self.assertEqual([s["name"] for s in self.store.sessions()], ["张三"])
+        self.assertEqual({s["name"] for s in self.store.sessions()}, {"张三", "李四"})
+        self.assertEqual(src.message_calls, ["wxid_a"])
 
 
 class TestOfficialAccounts(unittest.TestCase):
@@ -244,7 +246,8 @@ class TestOfficialAccounts(unittest.TestCase):
             try:
                 stats = Collector(src, store, cfgmod.normalize({})).sync()
                 self.assertEqual(stats["会话扫描"], 1, "公众号默认不应被采集")
-                self.assertEqual([s["name"] for s in store.sessions()], ["张三"])
+                self.assertEqual({s["name"] for s in store.sessions()}, {"张三", "某服务号"})
+                self.assertEqual(src.message_calls, ["wxid_a"])
             finally:
                 store.close()
 

@@ -299,6 +299,9 @@ def cmd_panel(args) -> int:
     from .panel import main as panel_main
 
     argv = ["--config", args.config, "--db", args.db, "--port", str(args.port)]
+    argv.extend(["--source", args.source])
+    if args.db_dir:
+        argv.extend(["--db-dir", args.db_dir])
     if args.no_browser:
         argv.append("--no-browser")
     if args.no_collect:
@@ -314,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config", default=argparse.SUPPRESS)
     common.add_argument("--db", default=argparse.SUPPRESS)
     common.add_argument("--db-dir", default=argparse.SUPPRESS)
-    common.add_argument("--source", default=argparse.SUPPRESS)
+    common.add_argument("--source", default=argparse.SUPPRESS, choices=["auto", "wechat", "wecom"])
     common.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS)
 
     p = argparse.ArgumentParser(

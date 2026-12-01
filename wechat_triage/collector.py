@@ -12,7 +12,7 @@ import time
 
 log = logging.getLogger(__name__)
 
-# 目前只处理文本类消息。语音/图片/表情等属于高级功能，先记录数量不落地。
+# 非文本消息也保存位置和类型，切出未读窗口后再过滤正文。
 # 企业微信的 content_type=2 是「富文本」，正文我们已经从 protobuf 里解析出来了，
 # 所以也算文本（去完 HTML 标签后就是普通文字）。
 TEXT_TYPES = ("文本", "富文本")
@@ -30,6 +30,21 @@ def is_official_account(username: str) -> bool:
     if not username:
         return False
     return username.startswith("gh_") or username in _INTERNAL_SESSIONS
+
+
+def session_in_scope(session: dict, cfg: dict) -> bool:
+    """采集和展示使用同一份范围规则；范围外仍保留会话未读计数。"""
+    scope = cfg.get("scope") or {}
+    name = session.get("name") or ""
+    username = session.get("username") or ""
+    exclude = scope.get("exclude") or []
+    if name in exclude or username in exclude:
+        return False
+    if scope.get("exclude_official_accounts", True) and is_official_account(username):
+        return False
+    allowed = scope.get("groups") if session.get("is_group") else scope.get("contacts")
+    allowed = allowed or []
+    return "*" in allowed or name in allowed or username in allowed
 
 
 def strip_group_prefix(text: str, sender: str = "") -> str:
@@ -77,19 +92,7 @@ class Collector:
 
     # ---------------- 范围过滤 ----------------
     def in_scope(self, session: dict) -> bool:
-        scope = self.cfg.get("scope") or {}
-        name = session.get("name") or ""
-        username = session.get("username") or ""
-        exclude = scope.get("exclude") or []
-        if name in exclude or username in exclude:
-            return False
-        if scope.get("exclude_official_accounts", True) and is_official_account(username):
-            return False
-        allowed = scope.get("groups") if session.get("is_group") else scope.get("contacts")
-        allowed = allowed or []
-        if "*" in allowed:
-            return True
-        return name in allowed or username in allowed
+        return session_in_scope(session, self.cfg)
 
     # ---------------- 单行归一化 ----------------
     def normalize(self, row: dict, session: dict) -> dict:
@@ -142,14 +145,8 @@ class Collector:
 
         sessions = self.source.sessions(limit=session_limit)
         for session in sessions:
-            if not self.in_scope(session):
-                continue
-            stats["会话扫描"] += 1
             username = session["username"]
-
-            # 必须先读旧的 last_time，再写新的：顺序反了会导致每轮都被
-            # 判定为「无变化」而永远拉不到消息（这个 bug 被单测抓到过）。
-            known = self.store.session_last_time(username)
+            known = self.store.session_synced_time(username)
 
             self.store.upsert_session(
                 username=username,
@@ -159,7 +156,11 @@ class Collector:
                 last_time=float(session.get("last_time") or 0),
             )
 
-            if not force and known and float(session.get("last_time") or 0) <= known:
+            if not self.in_scope(session):
+                continue
+            stats["会话扫描"] += 1
+            last_time = float(session.get("last_time") or 0)
+            if not force and known is not None and last_time == known:
                 continue          # 这个会话没有新动静，跳过拉取
 
             rows = self.source.messages(username, limit=per_session)
@@ -178,10 +179,10 @@ class Collector:
                     skipped_here += 1
                     t = item["msg_type"]
                     stats["跳过类型"][t] = stats["跳过类型"].get(t, 0) + 1
-                    continue
                 batch.append(item)
 
             changed = self.store.upsert_messages(batch)
+            self.store.mark_session_synced(username, last_time)
             stats["新增消息"] += changed
             if changed or skipped_here:
                 stats["会话更新"] += 1

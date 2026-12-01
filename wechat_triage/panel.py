@@ -79,6 +79,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-collect", action="store_true", help="启动时不采集")
     parser.add_argument("--db-dir", default=None,
                         help="微信数据库目录（macOS 指向解密后的目录）")
+    parser.add_argument("--source", default="auto", choices=["auto", "wechat", "wecom"],
+                        help="数据源类型")
     args = parser.parse_args(argv)
 
     # ---------------- 配置 ----------------
@@ -101,7 +103,7 @@ def main(argv=None) -> int:
         # 先服务、先开窗，采集丢到后台线程，页面自己轮询刷新。
         port = free_port(args.port)
         app = AppState(store, args.config,
-                       {"db_dir": args.db_dir})
+                       {"db_dir": args.db_dir, "kind": args.source})
         httpd = create_server(app, port)
         url = f"http://127.0.0.1:{port}/"
         threading.Thread(target=httpd.serve_forever, daemon=True).start()

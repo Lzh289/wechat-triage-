@@ -10,6 +10,7 @@
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import webbrowser
@@ -45,6 +46,7 @@ class AppState:
         self.source = None
         self.source_kwargs = dict(source_kwargs or {})
         self._lock = threading.Lock()
+        self.api_token = secrets.token_urlsafe(32)
         # 前端点「退出程序」时置位，启动器据此收尾。
         # 这是兜底：万一浏览器关窗后进程没退（Edge 偶尔会这样），用户仍有办法彻底关掉。
         self.quit_event = threading.Event()
@@ -109,6 +111,8 @@ def _make_handler(app: AppState):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -120,13 +124,47 @@ def _make_handler(app: AppState):
                        "application/json; charset=utf-8")
 
         def _read_json(self) -> dict:
-            length = int(self.headers.get("Content-Length") or 0)
-            if not length:
-                return {}
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not lengths[0].isdigit():
+                raise ValueError("需要有效的 Content-Length")
+            length = int(lengths[0])
+            if not 0 < length <= 1024 * 1024:
+                raise ValueError("JSON 请求体须为 1 字节至 1 MiB")
             try:
-                return json.loads(self.rfile.read(length).decode("utf-8")) or {}
-            except (ValueError, UnicodeDecodeError):
-                return {}
+                self.connection.settimeout(10)
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError("请求体不完整")
+                def reject_constant(value):
+                    raise ValueError(f"无效 JSON 数值：{value}")
+                body = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+            except (ValueError, UnicodeDecodeError, OSError, RecursionError) as e:
+                raise ValueError("请求体不是有效的 JSON") from e
+            if not isinstance(body, dict):
+                raise ValueError("JSON 请求体必须是对象")
+            return body
+
+        def _trusted_request(self, mutation=False) -> bool:
+            port = self.server.server_address[1]
+            hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            if port == 80:
+                hosts.update({"127.0.0.1", "localhost"})
+            host = self.headers.get("Host", "").lower()
+            origin = self.headers.get("Origin")
+            if (len(self.headers.get_all("Host", [])) != 1 or host not in hosts
+                    or (origin is not None and origin != f"http://{host}")
+                    or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+                self._json(403, {"error": "只接受本机面板的同源请求"})
+                return False
+            if mutation:
+                token = self.headers.get("X-Triage-Token", "")
+                if not secrets.compare_digest(token.encode("utf-8"), app.api_token.encode("ascii")):
+                    self._json(403, {"error": "缺少或无效的面板令牌，请刷新页面"})
+                    return False
+                if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                    self._json(415, {"error": "请求必须使用 application/json"})
+                    return False
+            return True
 
         def _static(self, path: str):
             rel = path.lstrip("/") or "index.html"
@@ -145,7 +183,11 @@ def _make_handler(app: AppState):
 
         # ---------------- 路由 ----------------
         def do_GET(self):
+            if not self._trusted_request():
+                return
             path = urlparse(self.path).path
+            if path == "/api/token":
+                return self._json(200, {"token": app.api_token})
             if path == "/api/state":
                 return self._json(200, app.state_payload())
             if path == "/api/config":
@@ -153,28 +195,33 @@ def _make_handler(app: AppState):
             return self._static(path)
 
         def do_POST(self):
+            if not self._trusted_request(mutation=True):
+                return
             path = urlparse(self.path).path
-            body = self._read_json()
+            try:
+                body = self._read_json()
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
 
-            if path == "/api/preview":
-                # 只算不存。必须合并到「当前已保存的配置」上，
-                # 而不是从默认值开始 —— 否则只提交一个开关的局部预览
-                # 会把已保存的标签分配全部丢掉。
+            if path in ("/api/preview", "/api/config"):
                 try:
-                    merged = cfgmod.merge(app.cfg, body.get("config") or {})
-                    cfg = cfgmod.normalize(merged)
+                    if not isinstance(body.get("config"), dict):
+                        raise cfgmod.ConfigError("缺少 config 对象")
+                    if not isinstance(body.get("replace", False), bool):
+                        raise cfgmod.ConfigError("replace 必须是布尔值")
+                    with app._lock:
+                        cfg = cfgmod.apply_update(app.cfg, body["config"],
+                                                  replace=body.get("replace", False))
+                        if path == "/api/config":
+                            cfgmod.save(cfg, app.config_path)
+                            app.cfg = cfg
                 except cfgmod.ConfigError as e:
                     return self._json(400, {"error": str(e)})
-                data = snapshot(app.store, cfg)
-                return self._json(200, data)
-
-            if path == "/api/config":
-                try:
-                    cfg = cfgmod.normalize(body.get("config") or {})
-                except cfgmod.ConfigError as e:
-                    return self._json(400, {"error": str(e)})
-                cfgmod.save(cfg, app.config_path)
-                app.cfg = cfg
+                except OSError:
+                    log.exception("保存配置失败")
+                    return self._json(500, {"error": "配置未保存，请检查文件权限或磁盘空间"})
+                if path == "/api/preview":
+                    return self._json(200, snapshot(app.store, cfg))
                 log.info("配置已保存：%s", app.config_path)
                 data = app.state_payload()
                 return self._json(200, data)
@@ -187,7 +234,7 @@ def _make_handler(app: AppState):
 
             if path == "/api/handle":
                 username = body.get("username") or ""
-                if not username:
+                if not isinstance(username, str) or not username:
                     return self._json(400, {"error": "缺少 username"})
                 # 只是「在本机忽略这次未读」，微信那边依然算未读；
                 # 之后再来新消息会自动重新出现。
@@ -218,7 +265,7 @@ def serve(store, config_path: str, port: int = 8765, open_browser: bool = True,
     """启动面板。阻塞运行，Ctrl+C 退出。"""
     app = AppState(store, config_path, source_kwargs)
     httpd = create_server(app, port)
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/"
     print(f"面板已启动：{url}")
     print("（只监听本机 127.0.0.1，不对外网开放；Ctrl+C 退出）")
     if background_collect:
@@ -226,7 +273,9 @@ def serve(store, config_path: str, port: int = 8765, open_browser: bool = True,
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:
-        httpd.serve_forever()
+        httpd.timeout = 0.5
+        while not app.quit_event.is_set():
+            httpd.handle_request()
     except KeyboardInterrupt:
         print("\n正在关闭...")
     finally:

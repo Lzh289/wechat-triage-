@@ -41,8 +41,8 @@ function renderTally() {
     <span style="color:var(--p1)">P1 ${s.P1 || 0}</span>
     <span style="color:var(--p2)">P2 ${s.P2 || 0}</span>
     <span style="color:var(--p3)">P3 ${s.P3 || 0}</span>
-    <span>未读 ${s["总未读"] || 0} 条</span>
-    ${hidden ? `<span title="来自公众号 / 读不到正文的会话 / 本机已忽略">另有 ${hidden} 条未显示</span>` : ""}`;
+    <span>已显示 ${s["总未读"] || 0} 条未读</span>
+    ${hidden ? `<span title="包含范围外会话、非文本、未采集完整、群过滤和本机忽略的未读">另有 ${hidden} 条未显示</span>` : ""}`;
 }
 
 function render() {
@@ -57,8 +57,8 @@ function render() {
   }
   if (!sessions.length) {
     cols.innerHTML = '<div class="empty" style="grid-column:1/-1">' +
-      '<strong>目前没有未读消息</strong><br>' +
-      '微信里已经读完的会话不会出现在这里。<br>' +
+      '<strong>目前没有可显示的未读文本</strong><br>' +
+      '范围外或暂时无法显示的未读会计入上方数量。<br>' +
       '有新消息时点「重新采集」即可刷新。</div>';
     return;
   }

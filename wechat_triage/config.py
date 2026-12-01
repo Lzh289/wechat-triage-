@@ -5,9 +5,11 @@
 """
 import copy
 import json
+import math
 import os
+import tempfile
 
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 
 # 敏感度预设：一键决定分级阈值，避免让用户直接理解「阈值」这种抽象概念。
 SENSITIVITY_PRESETS = {
@@ -169,9 +171,15 @@ def merge(base: dict, override: dict) -> dict:
     return _deep_merge(base or {}, override or {})
 
 
-def normalize(raw: dict) -> dict:
-    """补齐默认值并套用敏感度预设。"""
-    cfg = _deep_merge(DEFAULT_CONFIG, raw or {})
+def normalize(raw: dict, *, complete: bool = False) -> dict:
+    """补齐默认值。v1/无版本配置兼容局部合并；v2 的标签表完整保存。"""
+    if not isinstance(raw, dict):
+        raise ConfigError("配置必须是对象")
+    _validate_shape(raw, DEFAULT_CONFIG)
+    cfg = _deep_merge(DEFAULT_CONFIG, raw)
+    if (complete or raw.get("version", 1) >= 2) and "labels" in raw:
+        cfg["labels"] = copy.deepcopy(raw["labels"])
+    cfg["version"] = CONFIG_VERSION
     preset_name = cfg.get("sensitivity") or "balanced"
     preset = SENSITIVITY_PRESETS.get(preset_name)
     if preset is None:
@@ -181,6 +189,41 @@ def normalize(raw: dict) -> dict:
         cfg["tiers"] = dict(preset)
     validate(cfg)
     return cfg
+
+
+def apply_update(current: dict, raw: dict, *, replace: bool = False) -> dict:
+    """预览和保存共用：局部更新合并，完整表单替换，切敏感度时更新阈值。"""
+    if not isinstance(raw, dict):
+        raise ConfigError("config 必须是对象")
+    _validate_shape(raw, DEFAULT_CONFIG)
+    updated = copy.deepcopy(raw) if replace else merge(current, raw)
+    if (raw.get("sensitivity", current["sensitivity"]) != current["sensitivity"]
+            and ("tiers" not in raw or raw["tiers"] == current["tiers"])):
+        updated.pop("tiers", None)
+    return normalize(updated, complete=True)
+
+
+def _validate_shape(value, template, path="config") -> None:
+    """拒绝错误容器类型与非有限数，防止错误请求进入持久化配置。"""
+    if isinstance(template, dict):
+        if not isinstance(value, dict):
+            raise ConfigError(f"{path} 必须是对象")
+        for key, item in value.items():
+            if key in template:
+                _validate_shape(item, template[key], f"{path}.{key}")
+    elif isinstance(template, list):
+        if not isinstance(value, list):
+            raise ConfigError(f"{path} 必须是数组")
+        for item in value:
+            _validate_shape(item, template[0] if template else "", path)
+    elif isinstance(template, bool):
+        if not isinstance(value, bool):
+            raise ConfigError(f"{path} 必须是布尔值")
+    elif isinstance(template, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ConfigError(f"{path} 必须是有限数值")
+    elif isinstance(template, str) and not isinstance(value, str):
+        raise ConfigError(f"{path} 必须是字符串")
 
 
 def validate(cfg: dict) -> None:
@@ -199,6 +242,10 @@ def validate(cfg: dict) -> None:
     for label, spec in (cfg.get("labels") or {}).items():
         if not isinstance(spec, dict):
             raise ConfigError(f"标签 {label!r} 的配置必须是对象")
+        if not label.strip():
+            raise ConfigError("标签名不能为空")
+        _validate_shape(spec, {"base": 50, "sla_minutes": 240, "muted": False,
+                               "notify": "normal"}, f"labels.{label}")
         base = spec.get("base", 50)
         if not 0 <= float(base) <= 100:
             raise ConfigError(f"标签 {label!r} 的 base 必须在 0-100 之间")
@@ -212,6 +259,16 @@ def validate(cfg: dict) -> None:
     default_label = cfg.get("default_label")
     if default_label not in (cfg.get("labels") or {}):
         raise ConfigError(f"default_label {default_label!r} 不在 labels 中")
+    for field in ("assignments", "tag_mapping"):
+        for key, value in cfg[field].items():
+            if not isinstance(value, str):
+                raise ConfigError(f"{field}.{key} 必须是标签名")
+    for key, value in cfg["msg_type_bonus"].items():
+        _validate_shape(value, 0, f"msg_type_bonus.{key}")
+    for kind in ("boost", "suppress"):
+        for item in cfg["keywords"][kind]:
+            if "w" not in item or "d" not in item:
+                raise ConfigError(f"keywords.{kind} 必须包含 w 和 d")
 
 
 def load(path: str) -> dict:
@@ -231,7 +288,11 @@ def save(cfg: dict, path: str) -> None:
     """原子写入：先写临时文件再替换，避免写坏配置。"""
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=".triage-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2, allow_nan=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)

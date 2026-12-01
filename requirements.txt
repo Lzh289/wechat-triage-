@@ -3,6 +3,7 @@
 
 # Windows：读微信本地库 + 从进程内存提取数据库密钥
 wechatauto-replica>=1.2.0,<2; sys_platform == "win32"
+zstandard>=0.22,<1
 
 # 说明：本项目不调用任何云端 API，也不需要 requests / openai 等 HTTP 客户端。
 # 所有打分都是本地确定性规则，全部依赖见下：

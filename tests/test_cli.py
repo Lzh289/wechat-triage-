@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch, Mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -45,6 +46,28 @@ class TestParser(unittest.TestCase):
     def test_subcommand_does_not_reset_global_default(self):
         args = build_parser().parse_args(["--db", "custom.db", "digest"])
         self.assertEqual(args.db, "custom.db")
+
+    def test_panel_forwards_source_and_directory(self):
+        args = build_parser().parse_args(["panel", "--source", "wecom", "--db-dir", "X:/decrypted"])
+        with patch("wechat_triage.panel.main", return_value=0) as main:
+            self.assertEqual(args.func(args), 0)
+        argv = main.call_args.args[0]
+        self.assertEqual(argv[argv.index("--source") + 1], "wecom")
+        self.assertEqual(argv[argv.index("--db-dir") + 1], "X:/decrypted")
+
+    def test_standalone_panel_passes_source_to_app(self):
+        from wechat_triage import panel
+        with tempfile.TemporaryDirectory() as d:
+            app = Mock()
+            app.quit_event.wait.return_value = True
+            with patch.object(panel, "AppState", return_value=app) as state, \
+                    patch.object(panel, "create_server") as server, \
+                    patch.object(panel, "free_port", return_value=8765):
+                self.assertEqual(panel.main(["--config", os.path.join(d, "cfg.json"),
+                                             "--db", os.path.join(d, "t.db"),
+                                             "--source", "wecom", "--db-dir", "X:/decrypted",
+                                             "--no-browser", "--no-collect"]), 0)
+                self.assertEqual(state.call_args.args[2], {"kind": "wecom", "db_dir": "X:/decrypted"})
 
 
 class TestConfigOwnership(unittest.TestCase):

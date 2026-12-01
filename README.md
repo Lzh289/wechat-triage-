@@ -331,12 +331,12 @@ python -m wechat_triage handle 王总   本机忽略某个会话的当前未读
 | 限制 | 说明 |
 |---|---|
 | **微信升级可能失效** | 读取本地库需要从微信进程内存提取解密密钥，偏移量随版本变化。失效时请升级 `wechatauto-replica` |
-| **语音 / 图片读不到正文** | 库里只有 `[语音]`、`[图片]` 占位符；这类消息只按类型给分，会被计入「跳过」 |
+| **语音 / 图片读不到正文** | 保留消息位置用于判定未读，暂不参与文本概览，计入「未显示的未读」 |
 | **公众号读不到消息** | 所以默认排除，不影响真人会话 |
 | **@ 检测是文本启发式** | 真正的 @ 信息在 protobuf 里，暂未解析；靠「@+自己昵称」匹配，可能漏判 |
-| **未读清单可能缺条目** | 微信的未读清单不总是完整，缺了会退回推断，条数仍与微信一致 |
+| **未读清单可能缺条目** | 缺条目时按最后 N 条对方消息推断；采集上限、非文本和过滤会使显示数少于源未读数，差额单独展示 |
 | **已读状态跟随微信** | 手机上读过的，PC 端的 `unread_count` 可能不同步 |
-| **仅 Windows** | 依赖 `wechatauto-replica` 与 Windows 进程/数据库布局 |
+| **平台读取方式不同** | Windows 微信使用 `wechatauto-replica`；macOS 微信和企业微信读取事先解密的快照 |
 
 ---
 
@@ -355,7 +355,7 @@ wechat_triage/
 ├── server.py      内置 HTTP（只用标准库，只绑 127.0.0.1）
 ├── panel.py       一键启动器（起服务 + 开应用窗口 + 关窗即退出）
 └── web/           前端（原生 HTML/CSS/JS，无构建步骤）
-tests/             157 个单元测试
+tests/             Python 回归测试与无依赖的 Node.js 前端测试
 examples/          离线演示与演示库生成
 ```
 
@@ -367,6 +367,9 @@ examples/          离线演示与演示库生成
 :: 跑测试（不需要微信）
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 
+:: 前端回归（需要 Node.js 22）
+node --test tests/test_web.cjs
+
 :: 生成演示数据看效果
 .venv\Scripts\python.exe examples\make_demo_db.py demo.db
 .venv\Scripts\python.exe examples\demo_pipeline.py
@@ -374,6 +377,12 @@ examples/          离线演示与演示库生成
 
 `scorer.py` 与 `pipeline.py` 都是纯函数，测试不需要真实微信；采集层用鸭子类型的
 `FakeSource` 替身，同样不依赖微信。
+
+升级后先安装 `requirements.txt`（新增 `zstandard`），重新启动面板并完成一次采集。
+缓存会自动迁移并补齐非文本位置；配置下次保存时升级到 v2，保留删除标签的结果。
+直接调用 HTTP 写接口时，先从同源 `/api/token` 读取令牌，再以
+`X-Triage-Token` 请求头和 `application/json` 提交。`/api/config` 与 `/api/preview`
+默认合并局部配置；完整表单使用 `{"config": {...}, "replace": true}`。
 
 ---
 

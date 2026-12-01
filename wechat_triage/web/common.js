@@ -25,10 +25,19 @@ function playIntro() {
   setTimeout(remove, 2500);        // 兜底：动画事件没触发也要清掉
 }
 
+let tokenRequest = null;
 async function api(path, body) {
+  let token;
+  if (body !== undefined) {
+    if (!tokenRequest) tokenRequest = api("/api/token").catch(err => {
+      tokenRequest = null;
+      throw err;
+    });
+    token = (await tokenRequest).token;
+  }
   const opt = body === undefined
     ? {}
-    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    : { method: "POST", headers: { "Content-Type": "application/json", "X-Triage-Token": token }, body: JSON.stringify(body) };
   const res = await fetch(path, opt);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);

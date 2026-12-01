@@ -10,12 +10,16 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import zstandard
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from wechat_triage.mac_source import (
     SQLITE_HEADER, MacSource, find_accounts, is_plaintext_sqlite, msg_table_name,
     resolve_db_dir,
+    decode_content,
 )
 from wechat_triage.source import SourceError
 
@@ -157,6 +161,35 @@ class TestMacSource(unittest.TestCase):
 
     def test_messages_unknown_user(self):
         self.assertEqual(self.src.messages("wxid_nobody"), [])
+
+    def test_compressed_text_from_database(self):
+        expected = "长消息：急！合同今天能发我吗？" * 200
+        path = os.path.join(self.acc, "db_storage", "message", "message_0.db")
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(f"UPDATE {msg_table_name('wxid_boss')} SET message_content=?",
+                         (zstandard.ZstdCompressor().compress(expected.encode("utf-8")),))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.src.messages("wxid_boss")[0]["content"], expected)
+
+    def test_compressed_text_without_declared_size(self):
+        text = "无长度帧" * 100
+        frame = zstandard.ZstdCompressor(write_content_size=False).compress(text.encode("utf-8"))
+        self.assertEqual(decode_content(frame), text)
+
+    def test_invalid_or_truncated_compressed_text_is_hidden(self):
+        frame = zstandard.ZstdCompressor().compress(("测试" * 200).encode("utf-8"))
+        for data in (frame[:-3], b"\x28\xb5\x2f\xfdinvalid", b"\xff\xff"):
+            with self.subTest(data=data):
+                self.assertEqual(decode_content(data), "")
+
+    def test_decompression_limit_with_and_without_declared_size(self):
+        for declared in (False, True):
+            frame = zstandard.ZstdCompressor(write_content_size=declared).compress(b"x" * 10000)
+            with patch("wechat_triage.mac_source.MAX_CONTENT_BYTES", 1024):
+                self.assertEqual(decode_content(frame), "")
 
     def test_unread_map(self):
         m = self.src.unread_map()

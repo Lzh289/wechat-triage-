@@ -36,6 +36,39 @@ from .source import SourceError, _pb_field
 log = logging.getLogger(__name__)
 
 SQLITE_HEADER = b"SQLite format 3\x00"
+MAX_CONTENT_BYTES = 8 * 1024 * 1024
+
+
+def decode_content(content) -> str:
+    """微信 4.x 正文可能是 UTF-8 或 zstd；失败时保留空正文而非乱码。"""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, (bytes, bytearray)):
+        return ""
+    data = bytes(content)
+    if data.startswith(b"\x28\xb5\x2f\xfd"):
+        try:
+            import zstandard
+        except ImportError as e:
+            raise SourceError("读取压缩消息需要 zstandard，请安装项目依赖") from e
+        try:
+            # 已知长度先校验；未知长度由 max_output_size 限制，并拒绝截断帧。
+            if zstandard.frame_content_size(data) > MAX_CONTENT_BYTES:
+                log.warning("压缩消息正文超过解码大小上限")
+                return ""
+            data = zstandard.ZstdDecompressor(
+                max_window_size=MAX_CONTENT_BYTES // 1024
+            ).decompress(data, max_output_size=MAX_CONTENT_BYTES, allow_extra_data=False)
+        except zstandard.ZstdError:
+            log.warning("无法解压消息正文")
+            return ""
+    if len(data) > MAX_CONTENT_BYTES:
+        log.warning("消息正文超过解码大小上限")
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 # 微信 Mac 4.x 的默认数据根目录
 DB_ROOT_CANDIDATES = [
@@ -253,12 +286,7 @@ class MacSource:
             sender_index = self._sender_index()
             out = []
             for r in rows:
-                content = r["message_content"]
-                if isinstance(content, (bytes, bytearray)):
-                    try:
-                        content = bytes(content).decode("utf-8", "ignore")
-                    except Exception:
-                        content = ""
+                content = decode_content(r["message_content"])
                 mtype = r["local_type"] or 0
                 sender_id = int(r["real_sender_id"] or 0)
                 out.append({
