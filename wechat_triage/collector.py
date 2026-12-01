@@ -12,8 +12,10 @@ import time
 
 log = logging.getLogger(__name__)
 
-# 目前只处理文本。语音/图片/表情等属于高级功能，先记录数量不落地。
-TEXT_TYPES = ("文本",)
+# 目前只处理文本类消息。语音/图片/表情等属于高级功能，先记录数量不落地。
+# 企业微信的 content_type=2 是「富文本」，正文我们已经从 protobuf 里解析出来了，
+# 所以也算文本（去完 HTML 标签后就是普通文字）。
+TEXT_TYPES = ("文本", "富文本")
 
 # 微信内部占位会话，不是真实对话
 _INTERNAL_SESSIONS = {"brandsessionholder"}

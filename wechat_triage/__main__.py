@@ -82,7 +82,7 @@ def _open_store(path: str) -> Store:
 
 
 def _build_collector(args, cfg):
-    source = open_source(db_dir=args.db_dir)
+    source = open_source(db_dir=args.db_dir, kind=getattr(args, "source", "auto"))
     store = _open_store(args.db)
     return Collector(source, store, cfg), store
 
@@ -118,7 +118,7 @@ def cmd_init(args) -> int:
 
 
 def cmd_sessions(args) -> int:
-    source = open_source(db_dir=args.db_dir)
+    source = open_source(db_dir=args.db_dir, kind=getattr(args, "source", "auto"))
     try:
         source.connect()
         self_info = source.self_info()
@@ -216,7 +216,7 @@ def cmd_serve(args) -> int:
         serve(store, args.config, port=args.port,
               open_browser=not args.no_browser,
               background_collect=not args.no_collect,
-              source_kwargs={"db_dir": args.db_dir})
+              source_kwargs={"db_dir": args.db_dir, "kind": args.source})
     finally:
         store.close()
     return 0
@@ -227,7 +227,7 @@ def cmd_import_tags(args) -> int:
     cfg = _load_cfg(args.config)
     store = _open_store(args.db)
     try:
-        source = open_source(db_dir=args.db_dir)
+        source = open_source(db_dir=args.db_dir, kind=getattr(args, "source", "auto"))
         try:
             source.connect()
             tags = source.contact_labels()
@@ -314,6 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config", default=argparse.SUPPRESS)
     common.add_argument("--db", default=argparse.SUPPRESS)
     common.add_argument("--db-dir", default=argparse.SUPPRESS)
+    common.add_argument("--source", default=argparse.SUPPRESS)
     common.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS)
 
     p = argparse.ArgumentParser(
@@ -322,7 +323,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", default=DEFAULT_CONFIG, help="配置文件路径")
     p.add_argument("--db", default=DEFAULT_DB, help="本地缓存数据库路径")
     p.add_argument("--db-dir", default=None,
-                   help="微信数据库目录（macOS 指向解密后的 db_storage 所在目录）")
+                   help="数据库目录（macOS/企微指向解密后的目录）")
+    p.add_argument("--source", default="auto", choices=["auto", "wechat", "wecom"],
+                   help="数据源类型（默认按操作系统自动判断）")
     p.add_argument("--verbose", action="store_true", help="打印调试日志")
     sub = p.add_subparsers(dest="command")
 

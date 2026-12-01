@@ -195,10 +195,41 @@ total = 身份分 × 0.6 + 内容分 + 上下文分 + 紧迫分 − 陈年降级
 
 ## 平台支持
 
-| 平台 | 状态 | 说明 |
+| 平台 / 客户端 | 状态 | 说明 |
 |---|---|---|
-| **Windows** | ✅ 完整 | 直接读微信 PC 4.x 本地库，密钥自动提取 |
-| **macOS** | 🟡 可用（需先解密） | 打分/存储/面板**完全复用**，解密交给现成工具 |
+| **Windows · 微信 PC** | ✅ 完整 | 直接读本地库，密钥自动提取 |
+| **macOS · 微信** | 🟡 可用（需先解密） | 打分/存储/面板完全复用，解密交给现成工具 |
+| **Windows · 企业微信** | 🟡 可用（需先解密） | 同上；加密方案不同，是 wxSQLite3 AES-128 |
+
+用 `--source` 指定数据源：
+
+```bat
+python -m wechat_triage sessions                 :: 自动判断（默认：个人微信）
+python -m wechat_triage sessions --source wecom  :: 企业微信
+```
+
+### 企业微信怎么用
+
+企业微信和微信**不是同一套加密**：
+
+| | 个人微信 4.x | 企业微信 5.x |
+|---|---|---|
+| 加密算法 | SQLCipher 4（每库独立 key + PBKDF2） | **wxSQLite3 AES-128-CBC**（每库 16 字节 key，无 HMAC） |
+| 消息正文 | 明文或 zstd 压缩 | **protobuf 包装**（`content → f1 → f2 → f1` 才是文本） |
+
+解密同样交给现成工具（[wechat-decrypt](https://atomgit.com/gcw_xlkU87N4/wechat-decrypt)）：
+
+```bash
+pip install pycryptodome
+python find_wxwork_keys.py      # 需企业微信保持登录运行
+python decrypt_wxwork_db.py     # 输出到 wxwork_decrypted/
+
+python -m wechat_triage digest --source wecom --db-dir <解密后的目录>
+```
+
+已在真实企业微信数据上验证：密钥提取、解密、消息解析全链路可用。
+
+> 解密工具原仓库曾被 DMCA 下架，上面给的是 AtomGit 镜像。
 
 ### macOS 怎么用
 

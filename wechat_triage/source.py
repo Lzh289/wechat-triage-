@@ -18,13 +18,20 @@ import sys
 log = logging.getLogger(__name__)
 
 
-def open_source(db_dir: str = None, workdir: str = None):
-    """按当前平台创建只读数据源。
+def open_source(db_dir: str = None, workdir: str = None, kind: str = "auto"):
+    """按平台/类型创建只读数据源。
 
-    对上层来说这两个类是同一种东西（鸭子类型），只有 3 个必需方法：
+    对上层来说这几种类是同一种东西（鸭子类型），只有 3 个必需方法：
     ``self_info()`` / ``sessions()`` / ``messages()``，
     外加两个可选方法 ``unread_map()`` / ``contact_labels()``。
+
+    kind: ``auto``（默认，按操作系统判断）/ ``wechat`` / ``wecom``
     """
+    if kind == "wecom":
+        from .wecom_source import WeComSource
+        return WeComSource(db_dir=db_dir, workdir=workdir)
+    if kind == "wechat":
+        return WeChatSource(db_dir=db_dir, workdir=workdir)
     if sys.platform == "darwin":
         from .mac_source import MacSource
         return MacSource(db_dir=db_dir, workdir=workdir)
