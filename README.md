@@ -74,7 +74,7 @@ start.bat
 
 ## 界面
 
-启动时会有一段约 1.5 秒的开场动画（标题淡入 → 细线展开 → 标语浮现 → 整体淡出）：
+启动时会有一段约 2 秒的开场动画——只有一行 *For better communication*，字母从左到右逐个浮现，然后整体淡出：
 
 ![开场动画](docs/screenshots/intro.png)
 
