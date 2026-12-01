@@ -214,8 +214,40 @@ class WeComSource:
             self._self_id = self._detect_self_id()
             self._connected = True
             log.info("企业微信数据源就绪：%s", self._data_dir)
+            lag = self._stale_seconds()
+            if lag > 60:
+                log.warning(
+                    "解密数据比企业微信原库落后约 %d 分钟——期间的新消息不会出现。\n"
+                    "        重新解密一次即可：python decrypt_wxwork_db.py",
+                    lag // 60,
+                )
         finally:
             self._connecting = False
+
+    def _stale_seconds(self, roots=None) -> float:
+        """解密副本比原库旧多少秒。
+
+        「先解密再读取」意味着读到的是**快照**：你解密之后收到的新消息，
+        在重新解密之前是看不到的。这里拿原库的文件时间对比，落后就提醒。
+        找不到原库（比如换机器、只拷了解密结果）时返回 0，不误报。
+        """
+        try:
+            mine = max((os.path.getmtime(os.path.join(self._data_dir, n))
+                        for n in os.listdir(self._data_dir) if n.endswith(".db")),
+                       default=0.0)
+            target = os.path.realpath(self._data_dir)
+            for root in (roots or DEFAULT_ROOTS):
+                for data in find_data_dirs(os.path.expanduser(root)):
+                    if os.path.realpath(data) == target:
+                        continue
+                    newest = max((os.path.getmtime(os.path.join(data, n))
+                                  for n in os.listdir(data) if n.endswith(".db")),
+                                 default=0.0)
+                    if newest > mine:
+                        return newest - mine
+        except OSError:
+            pass
+        return 0.0
 
     def _path(self, name: str) -> str:
         return os.path.join(self._data_dir, name)

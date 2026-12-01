@@ -204,6 +204,43 @@ class TestWeComSource(unittest.TestCase):
         self.assertIsInstance(src, WeComSource)
 
 
+class TestStaleness(unittest.TestCase):
+    """「先解密再读取」读的是快照，过期了要能提醒用户。"""
+
+    def test_detects_stale_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            live_root = os.path.join(d, "live")
+            dec = build_fake_wecom(os.path.join(d, "dec"))
+            # 造一个「原库」，mtime 比解密副本新
+            live = os.path.join(live_root, "1688850000999999", "Data")
+            os.makedirs(live)
+            for name in ("session.db", "message.db"):
+                with open(os.path.join(live, name), "wb") as f:
+                    f.write(b"\x2e\x64\x33" + b"\x00" * 64)
+            future = os.path.getmtime(dec) + 600
+            for name in ("session.db", "message.db"):
+                os.utime(os.path.join(live, name), (future, future))
+
+            src = WeComSource(db_dir=dec)
+            src.connect()                       # 先连上，_data_dir 才有值
+            lag = src._stale_seconds(roots=[live_root])
+            self.assertGreater(lag, 500, "原库更新时应该检测出落后")
+
+    def test_fresh_snapshot_is_not_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            dec = build_fake_wecom(os.path.join(d, "dec"))
+            src = WeComSource(db_dir=dec)
+            src.connect()
+            self.assertEqual(src._stale_seconds(roots=[os.path.join(d, "nonexistent")]), 0.0)
+
+    def test_missing_root_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as d:
+            dec = build_fake_wecom(os.path.join(d, "dec"))
+            src = WeComSource(db_dir=dec)
+            src.connect()
+            self.assertEqual(src._stale_seconds(roots=[]), 0.0)
+
+
 class TestWeComPipeline(unittest.TestCase):
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as d:
