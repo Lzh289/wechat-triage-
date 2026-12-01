@@ -8,7 +8,10 @@
 </head>
 <body>
   <div class="topbar">
-    <h1>设置<span class="tagline">For better communication</span></h1>
+    <div class="brand">
+      <h1>设置</h1>
+      <div class="tagline">For better communication</div>
+    </div>
     <div class="spacer"></div>
     <a href="/"><button>返回概览</button></a>
   </div>
@@ -336,6 +339,8 @@ document.getElementById("btn-save").addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
+
+playIntro();
 
 (async function boot() {
   try {

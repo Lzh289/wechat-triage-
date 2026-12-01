@@ -33,7 +33,7 @@ a { color: var(--accent); text-decoration: none; }
   align-items: center;
   gap: 12px;
   padding: 0 20px;
-  height: 56px;
+  height: 62px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -41,22 +41,36 @@ a { color: var(--accent); text-decoration: none; }
   z-index: 10;
 }
 
-.topbar h1 {
+/* 标题块：主标题在上，标语在下 */
+.brand {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  line-height: 1.18;
+  min-width: 0;
+}
+.brand h1 {
   font-size: 15px;
   margin: 0;
   font-weight: 600;
   white-space: nowrap;
-  letter-spacing: .01em;
+  letter-spacing: .02em;
 }
-
-/* 标语：装饰性的，别抢标题的注意力 */
-.topbar .tagline {
-  font-size: 11.5px;
+/* 标语：装饰性的，比正文略大、拉开字距，别抢标题注意力 */
+.brand .tagline {
+  font-size: 13px;
   font-weight: 400;
   color: var(--muted);
-  margin-left: 10px;
-  letter-spacing: .06em;
+  letter-spacing: .16em;
   font-style: italic;
+  margin-top: 1px;
+  white-space: nowrap;
+  opacity: 0;
+  animation: tagline-in .7s cubic-bezier(.2, .7, .3, 1) .25s forwards;
+}
+@keyframes tagline-in {
+  from { opacity: 0; transform: translateY(4px); letter-spacing: .05em; }
+  to   { opacity: 1; transform: translateY(0);  letter-spacing: .16em; }
 }
 
 .topbar .spacer { flex: 1; }
@@ -127,6 +141,15 @@ button:disabled { opacity: .45; cursor: default; box-shadow: none; }
   transition: box-shadow .15s;
 }
 .card:hover { box-shadow: 0 2px 8px rgba(16, 24, 40, .08); }
+/* 卡片依次浮现：靠 --i 设置延迟，最多错开到第 8 张 */
+.card {
+  animation: card-in .3s ease both;
+  animation-delay: calc(var(--i, 0) * 32ms);
+}
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
 .card.t-P0 { border-left-color: var(--p0); }
 .card.t-P1 { border-left-color: var(--p1); }
 .card.t-P2 { border-left-color: var(--p2); }
@@ -406,4 +429,57 @@ code {
   padding: 1px 5px;
   font-size: 12px;
   font-family: Consolas, monospace;
+}
+
+/* ---------------- 开场动画 ---------------- */
+/* 整块约 1.5 秒：内容淡入 → 细线展开 → 标语浮现 → 整体淡出。 */
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  background: var(--bg);
+  pointer-events: none;           /* 绝不挡点击 */
+  animation: intro-out .5s ease 1.05s forwards;
+}
+.intro-title {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: .1em;
+  color: var(--text);
+  animation: intro-in .55s cubic-bezier(.2, .7, .3, 1) both;
+}
+.intro-rule {
+  width: 0;
+  height: 1px;
+  background: var(--border-strong);
+  animation: intro-rule .8s cubic-bezier(.2, .7, .3, 1) .25s forwards;
+}
+.intro-tagline {
+  font-size: 14px;
+  color: var(--muted);
+  letter-spacing: .3em;
+  font-style: italic;
+  animation: intro-in .6s cubic-bezier(.2, .7, .3, 1) .4s both;
+}
+@keyframes intro-in {
+  from { opacity: 0; transform: translateY(10px); filter: blur(3px); }
+  to   { opacity: 1; transform: translateY(0);   filter: blur(0); }
+}
+@keyframes intro-rule {
+  to { width: 132px; }
+}
+@keyframes intro-out {
+  to { opacity: 0; visibility: hidden; }
+}
+
+/* 尊重系统「减少动态效果」设置 */
+@media (prefers-reduced-motion: reduce) {
+  .intro { display: none; }
+  .card { animation: none; }
+  .brand .tagline { opacity: 1; animation: none; letter-spacing: .16em; }
 }

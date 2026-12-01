@@ -8,7 +8,10 @@
 </head>
 <body>
   <div class="topbar">
-    <h1>微信未读概览<span class="tagline">For better communication</span></h1>
+    <div class="brand">
+      <h1>微信未读概览</h1>
+      <div class="tagline">For better communication</div>
+    </div>
     <div class="tally" id="tally"></div>
     <div class="spacer"></div>
     <button id="btn-collect">重新采集</button>
@@ -143,6 +146,7 @@ document.getElementById("btn-quit").addEventListener("click", async () => {
     '<p>后台进程已结束，可以直接关闭这个窗口。</p></div>';
 });
 
+playIntro();
 boot();
 </script>
 </body>

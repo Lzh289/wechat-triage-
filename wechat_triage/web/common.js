@@ -2,6 +2,29 @@
 
 const TIER_LABEL = { P0: "立刻回", P1: "今天回", P2: "有空看", P3: "可忽略" };
 
+/* 开场动画：注入一层覆盖页面的标题+标语，约 1.5 秒后自动消失。
+   动画全由 CSS 驱动，这里只负责插入和在结束后移除节点。 */
+function playIntro() {
+  const reduce = window.matchMedia
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduce || document.getElementById("intro")) return;
+
+  const el = document.createElement("div");
+  el.id = "intro";
+  el.className = "intro";
+  el.innerHTML =
+    '<div class="intro-title">微信未读概览</div>' +
+    '<div class="intro-rule"></div>' +
+    '<div class="intro-tagline">For better communication</div>';
+  document.body.appendChild(el);
+
+  const remove = () => el.remove();
+  el.addEventListener("animationend", (ev) => {
+    if (ev.animationName === "intro-out") remove();
+  });
+  setTimeout(remove, 2500);        // 兜底：动画事件没触发也要清掉
+}
+
 async function api(path, body) {
   const opt = body === undefined
     ? {}
@@ -56,15 +79,15 @@ function reasonRows(signals) {
   }).join("");
 }
 
-/* 渲染一个会话卡片 */
-function sessionCard(s, opts) {
+/* 渲染一个会话卡片。index 用来做依次浮现的延迟（最多错开 8 张）。 */
+function sessionCard(s, opts, index) {
   const minutes = Math.max(0, (Date.now() / 1000 - s.last_time) / 60);
   const pct = Math.max(2, Math.min(100, s.score));
   const actions = opts && opts.actions === false ? "" : `
     <div class="actions">
       <button data-handle="${esc(s.username)}" title="只在本机隐藏，微信里仍是未读">本机忽略</button>
     </div>`;
-  return `<div class="card t-${s.tier}">
+  return `<div class="card t-${s.tier}" style="--i:${Math.min(index || 0, 8)}">
     <div class="card-head">
       <span class="badge ${s.tier}">${s.tier}</span>
       <span class="name">${esc(s.name)}</span>
@@ -88,7 +111,7 @@ function renderColumns(sessions, container, opts) {
   const block = (title, items, emptyText) => `
     <div>
       <h2 class="col-title">${title}（${items.length}）</h2>
-      ${items.length ? items.map(s => sessionCard(s, opts)).join("")
+      ${items.length ? items.map((s, i) => sessionCard(s, opts, i)).join("")
                      : `<div class="empty">${emptyText}</div>`}
     </div>`;
   container.innerHTML = block("私聊 · 谁在等我", priv, "没有待回复的私聊")
