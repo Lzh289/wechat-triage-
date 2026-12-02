@@ -20,6 +20,7 @@ from wechat_triage.mac_source import (
     SQLITE_HEADER, MacSource, find_accounts, is_plaintext_sqlite, msg_table_name,
     resolve_db_dir,
     decode_content,
+    describe_os_error, listdir_retry,
 )
 from wechat_triage.source import SourceError
 
@@ -239,6 +240,80 @@ class TestPipelineIntegration(unittest.TestCase):
                 self.assertEqual(sessions[0].name, "王总")
             finally:
                 store.close()
+
+
+class TestInterruptedDirectoryScan(unittest.TestCase):
+    """macOS 上 os.listdir 会被信号打断（EINTR），一次失败不该让整次采集挂掉。
+
+    真实场景：访问微信容器目录时系统弹授权、子进程退出等都会打断 readdir；
+    CPython 不会自动重试，异常一路冒到界面变成「[Errno 4] Interrupted system call」。
+    """
+
+    def _flaky_listdir(self, failures, real=None):
+        """前 failures 次抛 InterruptedError，之后正常。"""
+        real = real or os.listdir
+        state = {"n": 0}
+
+        def inner(path):
+            state["n"] += 1
+            if state["n"] <= failures:
+                raise InterruptedError(4, "Interrupted system call", path)
+            return real(path)
+
+        return inner, state
+
+    def test_retries_transient_eintr(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "a"), "w").close()
+            flaky, state = self._flaky_listdir(2)
+            with patch("wechat_triage.mac_source.os.listdir", side_effect=flaky):
+                names = listdir_retry(d)
+            self.assertEqual(names, ["a"])
+            self.assertEqual(state["n"], 3, "前两次失败后第三次应成功")
+
+    def test_gives_up_after_attempts_and_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            flaky, state = self._flaky_listdir(99)
+            with patch("wechat_triage.mac_source.os.listdir", side_effect=flaky):
+                with self.assertRaises(InterruptedError):
+                    listdir_retry(d, attempts=3)
+            self.assertEqual(state["n"], 3)
+
+    def test_find_accounts_survives_one_interruption(self):
+        with tempfile.TemporaryDirectory() as d:
+            account = os.path.join(d, "wxid_demo")
+            os.makedirs(os.path.join(account, "db_storage"))
+            flaky, _ = self._flaky_listdir(1)
+            with patch("wechat_triage.mac_source.os.listdir", side_effect=flaky):
+                accounts = find_accounts(d)
+            self.assertEqual(accounts, [account])
+
+    def test_connect_reports_actionable_error_not_raw_eintr(self):
+        """重试仍失败时，必须给用户能照做的说明，而不是裸的 Errno 4。"""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "wxid_demo", "db_storage"))
+            flaky, _ = self._flaky_listdir(99)
+            with patch("wechat_triage.mac_source.os.listdir", side_effect=flaky):
+                with self.assertRaises(SourceError) as ctx:
+                    MacSource(db_dir=d).connect()
+            msg = str(ctx.exception)
+            self.assertIn("完全磁盘访问权限", msg)
+            self.assertIn("系统设置", msg)
+            self.assertNotIn("Interrupted system call", msg)
+
+    def test_permission_error_has_its_own_hint(self):
+        msg = describe_os_error(PermissionError(1, "Operation not permitted", "/x"))
+        self.assertIn("完全磁盘访问权限", msg)
+        self.assertIn("/x", msg)
+
+    def test_keyboard_interrupt_is_not_swallowed(self):
+        """只吞 EINTR，别的异常照常抛——免得把真问题藏起来。"""
+        with tempfile.TemporaryDirectory() as d:
+            def boom(path):
+                raise PermissionError(1, "Operation not permitted", path)
+            with patch("wechat_triage.mac_source.os.listdir", side_effect=boom):
+                with self.assertRaises(PermissionError):
+                    listdir_retry(d)
 
 
 if __name__ == "__main__":

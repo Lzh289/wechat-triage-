@@ -30,6 +30,7 @@ import hashlib
 import logging
 import os
 import sqlite3
+import time
 
 from .source import SourceError, _pb_field
 
@@ -37,6 +38,48 @@ log = logging.getLogger(__name__)
 
 SQLITE_HEADER = b"SQLite format 3\x00"
 MAX_CONTENT_BYTES = 8 * 1024 * 1024
+
+
+def listdir_retry(path: str, attempts: int = 5) -> list:
+    """os.listdir 的 EINTR 重试。
+
+    CPython 不会自动重试 readdir()——PEP 475 只覆盖 read/write/select 等，
+    目录流被信号打断时无法安全恢复，于是直接把 InterruptedError 抛上来。
+
+    macOS 上访问微信的容器目录（更别说首次授权弹窗）时，系统信号、
+    子进程退出都可能打断这一次扫描。这是**瞬时**状态，重试就能过去；
+    权限不足、目录不存在之类的重试也没用，所以只吞 InterruptedError。
+    """
+    for i in range(attempts):
+        try:
+            return os.listdir(path)
+        except InterruptedError:
+            if i == attempts - 1:
+                raise
+            log.debug("os.listdir 被信号打断，第 %d 次重试：%s", i + 1, path)
+            time.sleep(0.05 * (i + 1))
+    return []
+
+
+def describe_os_error(exc: OSError, path: str = "") -> str:
+    """把底层 OSError 翻成用户能照做的说明。"""
+    where = path or getattr(exc, "filename", "") or "微信数据目录"
+    if isinstance(exc, InterruptedError):
+        return (
+            "读取微信数据目录时被系统打断（重试多次仍失败）。\n"
+            "macOS 首次访问其它 App 的容器目录会弹授权，期间系统调用会被中断。\n"
+            "请到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里允许你的终端（或运行本程序的 App），\n"
+            "然后点「重新采集」再试一次。\n"
+            f"路径：{where}"
+        )
+    if isinstance(exc, PermissionError):
+        return (
+            "没有权限读取微信数据目录。\n"
+            "macOS 上需要在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里\n"
+            "允许你的终端（或运行本程序的 App），然后重启终端再试。\n"
+            f"路径：{where}"
+        )
+    return f"读取微信数据目录失败：{exc}\n路径：{where}"
 
 
 def decode_content(content) -> str:
@@ -89,13 +132,17 @@ def default_db_roots() -> list:
 
 
 def find_accounts(root: str) -> list:
-    """返回 root 下所有「含 db_storage 的账号目录」。root 本身是账号目录时也认。"""
+    """返回 root 下所有「含 db_storage 的账号目录」。root 本身是账号目录时也认。
+
+    目录扫描用 listdir_retry：macOS 上被信号打断是常事，一次 EINTR 不该让整次采集失败。
+    重试后仍然失败的 OSError 会抛出去，由 connect() 翻成人话。
+    """
     if not root or not os.path.isdir(root):
         return []
     if os.path.isdir(os.path.join(root, "db_storage")):
         return [root]
     out = []
-    for name in sorted(os.listdir(root)):
+    for name in sorted(listdir_retry(root)):
         path = os.path.join(root, name)
         if os.path.isdir(os.path.join(path, "db_storage")):
             out.append(path)
@@ -103,11 +150,22 @@ def find_accounts(root: str) -> list:
 
 
 def resolve_db_dir(db_dir: str = None) -> str:
-    """找到含账号目录的上一层（和 Windows 版语义一致）。"""
+    """找到含账号目录的上一层（和 Windows 版语义一致）。
+
+    多个候选里只要有一个读不了（权限/被打断），不应该连累其它候选，
+    所以逐个试、记下最后一个错误，全都失败时再抛出来。
+    """
     candidates = [os.path.expanduser(db_dir)] if db_dir else default_db_roots()
+    last_error = None
     for root in candidates:
-        if find_accounts(root):
-            return root
+        try:
+            if find_accounts(root):
+                return root
+        except OSError as e:              # 这个候选读不了，换下一个
+            last_error = e
+            log.warning("候选目录无法读取，跳过：%s（%s）", root, e)
+    if last_error is not None and not db_dir:
+        raise last_error
     return os.path.expanduser(db_dir) if db_dir else ""
 
 
@@ -138,8 +196,13 @@ class MacSource:
     def connect(self):
         if self._connected:
             return
-        root = resolve_db_dir(self._db_dir)
-        accounts = find_accounts(root)
+        try:
+            root = resolve_db_dir(self._db_dir)
+            accounts = find_accounts(root)
+        except OSError as e:
+            # 之前这里会把 InterruptedError 原样抛到界面上，
+            # 用户只看到「[Errno 4] Interrupted system call: '/Users/...'」，完全无从下手。
+            raise SourceError(describe_os_error(e)) from e
         if not accounts:
             raise SourceError(
                 "没找到微信 Mac 的数据库目录。\n"
@@ -192,7 +255,11 @@ class MacSource:
         base = os.path.join(self._account_dir, "db_storage", "message")
         conns = []
         if os.path.isdir(base):
-            for name in sorted(os.listdir(base)):
+            try:
+                names = sorted(listdir_retry(base))
+            except OSError as e:
+                raise SourceError(describe_os_error(e)) from e
+            for name in names:
                 if name.endswith(".db") and not name.endswith(("-wal", "-shm")):
                     try:
                         conn = sqlite3.connect(os.path.join(base, name))
