@@ -12,7 +12,7 @@
 """
 import time
 
-from .scorer import MessageInput, Scorer
+from .scorer import MessageInput, Scorer, SYSTEM_MESSAGE_TYPES
 from .collector import TEXT_TYPES, session_in_scope
 
 
@@ -118,16 +118,21 @@ def build_sessions(store, cfg: dict, now: float = None) -> list:
         voice_map = store.voice_texts(username) if hasattr(store, "voice_texts") else {}
         inputs = []
         for index, m in enumerate(window, start=1):
-            # 必须在确定窗口后过滤，否则语音/图片会把已读文本挤进未读。
             msg_type = m.get("msg_type") or "文本"
+            if msg_type in SYSTEM_MESSAGE_TYPES:
+                continue          # 系统消息不算「有人找你」
             content = (m.get("content") or "").strip()
             if msg_type == "语音":
-                # 有转写结果就当成文本参与打分/预览；没有就维持占位、跳过
+                # 有转写结果就用转写文本；没有就只显示类型，仍然计数
                 content = (voice_map.get(int(m.get("local_id") or 0)) or "").strip()
                 if not content:
-                    continue
-            elif msg_type not in TEXT_TYPES or not content:
-                continue
+                    content = "[语音]"
+            elif msg_type not in TEXT_TYPES:
+                # 图片/文件/卡片/动画表情读不到正文，但**要算数**：
+                # 用类型标签占位，让它们参与计数、条数和类型权重打分。
+                content = f"[{msg_type or '其它'}]"
+            elif not content:
+                continue          # 正文为空（比如被撤回的文本）
             create_time = float(m.get("create_time") or 0)
             inputs.append(MessageInput(
                 content=content,
@@ -141,6 +146,7 @@ def build_sessions(store, cfg: dict, now: float = None) -> list:
                 mentioned_me=bool(m.get("mentioned")),
             ))
 
+        shown_unread = len(inputs)
         placeholder = False
         if not inputs and window:
             # 未读全是图片/文件/语音/卡片这类读不到正文的消息。
@@ -153,7 +159,7 @@ def build_sessions(store, cfg: dict, now: float = None) -> list:
             name=row["name"], messages=inputs, is_group=is_group, now=now,
             username=username,
             label=resolve_label(cfg, store, row["name"], username),
-            unread=unread_n if placeholder else None,
+            unread=shown_unread if not placeholder else unread_n,
         )
         if session is None:
             continue
