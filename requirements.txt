@@ -8,3 +8,6 @@ zstandard>=0.22,<1
 # 说明：本项目不调用任何云端 API，也不需要 requests / openai 等 HTTP 客户端。
 # 所有打分都是本地确定性规则，全部依赖见下：
 #   标准库：sqlite3 / json / http.server / threading / socket / subprocess
+
+# 可选：桌面火花挂件的精美渲染（不装则自动退回纯标准库的 Tk 版）
+# PyQt6>=6.4
