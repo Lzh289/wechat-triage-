@@ -171,11 +171,13 @@ class TestPipelineUsesTranscript(unittest.TestCase):
                 ])
                 cfg = cfgmod2.normalize({"quiet_hours": {"enabled": False}})
                 before = build_sessions(store, cfg, now=1000)
-                self.assertEqual(before, [], "没有转写时语音不参与打分")
+                self.assertEqual(len(before), 1, "没转写时也要显示占位，不能消失")
+                self.assertEqual(before[0].preview, "[1 条未读：语音]")
 
                 store.save_voice_text("wxid_a", 1, "急！合同今天能发我吗")
                 after = build_sessions(store, cfg, now=1000)
                 self.assertEqual(len(after), 1, "有转写结果后语音应参与打分")
+                self.assertEqual(after[0].preview, "急！合同今天能发我吗")
                 self.assertGreater(after[0].score, 0)
             finally:
                 store.close()

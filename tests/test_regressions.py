@@ -72,8 +72,12 @@ class TestCollectionRegression(StoreCase):
                 cfg = cfgmod.normalize({})
                 Collector(src, self.store, cfg).sync(force=True)
                 data = snapshot(self.store, cfg, now=1100)
-                self.assertEqual(data["sessions"], [])
-                self.assertEqual(data["summary"]["未显示的未读"], 1)
+                # 语音读不到正文，但会话不能消失：用占位消息展示，且**不能**
+                # 拿更早的已读文本冒充未读内容。
+                self.assertEqual(len(data["sessions"]), 1)
+                self.assertEqual(data["sessions"][0]["preview"], "[1 条未读：语音]")
+                self.assertNotIn("已读", data["sessions"][0]["preview"])
+                self.assertEqual(data["summary"]["未显示的未读"], 0)
 
     def test_exact_missing_id_does_not_fall_back_to_old_text(self):
         src = FakeSourceWithUnread(sessions=[session()],
