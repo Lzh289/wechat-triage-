@@ -183,25 +183,38 @@ class WeChatSource:
         }
 
     # ---------------- 会话 ----------------
-    def sessions(self, limit: int = 500) -> list:
-        """返回 [{username, name, is_group, unread, last_time}, ...]"""
+    def sessions(self, limit: int = 500, known_names: dict = None) -> list:
+        """返回 [{username, name, is_group, unread, last_time}, ...]
+
+        名字解析顺序：会话自带 name → 批量群名 → 本地缓存 → 单个查询。
+
+        性能上有讲究：微信的 get_sessions 不返回名字，逐个 get_nickname 每次约 51ms，
+        384 个会话就是 20 秒。所以先用 get_groups() 一次拿全部群名（0.14 秒），
+        再用调用方传进来的 known_names 缓存，最后才对真正没见过的会话单独查。
+        """
         try:
             raw = self.db.get_sessions(limit=limit)
         except Exception as e:
             raise SourceError(f"读取会话列表失败：{e}") from e
+
+        groups = self._group_names()
+        known_names = known_names or {}
+        self.resolved_names = {}
         out = []
         for s in raw or []:
             username = s.get("username") or ""
             if not username:
                 continue
             is_group = username.endswith("@chatroom")
-            name = s.get("name") or ""
+            name = s.get("name") or groups.get(username) or known_names.get(username) or ""
             if not name:
-                # 群聊显示真实群名，而不是「最后发言者」
+                # 实在没有才单查；群聊这里也能拿到真实群名
                 try:
                     name = self.db.get_nickname(username) or username
                 except Exception:
                     name = username
+            if name and name != username:
+                self.resolved_names[username] = name
             out.append({
                 "username": username,
                 "name": name,
@@ -210,6 +223,25 @@ class WeChatSource:
                 "last_time": float(s.get("last_time") or 0),
             })
         return out
+
+    def _group_names(self) -> dict:
+        """一次性取全部群名。
+
+        比逐个 get_nickname 快两个数量级：实测 150 个群 0.14 秒 vs 7.6 秒。
+        """
+        if getattr(self, "_groups_cache", None) is not None:
+            return self._groups_cache
+        names = {}
+        try:
+            for group in self.db.get_groups() or []:
+                username = group.get("username") or ""
+                name = group.get("name") or ""
+                if username and name:
+                    names[username] = name
+        except Exception as e:
+            log.warning("批量读取群名失败，回退到逐个查询：%s", e)
+        self._groups_cache = names
+        return names
 
     # ---------------- 微信联系人标签 ----------------
     def contact_labels(self) -> dict:
@@ -310,3 +342,24 @@ class WeChatSource:
             # 微信正在写入时可能读到不一致快照，不让它中断整轮采集
             log.warning("读取会话 %s 的消息失败：%s", username, e)
             return []
+
+    # ---------------- 媒体：语音 ----------------
+    def voice_file(self, username: str, local_id: int, out_dir: str) -> str:
+        """把一条语音消息导出成 .silk 文件；失败返回空串。
+
+        wechatauto 的 MediaDownloader 会从 media_0.db 里取 voice_data 落盘，
+        不需要走网络，也不需要 UI 操作。
+        """
+        try:
+            from wechatauto.media import MediaDownloader
+        except ImportError:
+            return ""
+        try:
+            if getattr(self, "_media_downloader", None) is None:
+                self._media_downloader = MediaDownloader(self.db, save_dir=out_dir)
+            path = self._media_downloader.download_voice(username, int(local_id),
+                                                         save_dir=out_dir)
+            return path or ""
+        except Exception as e:
+            log.warning("导出语音失败 %s#%s：%s", username, local_id, e)
+            return ""

@@ -8,6 +8,7 @@
    这样前端才能说「另有 3 条语音暂未识别」，而不是假装它们不存在。
 """
 import logging
+import os
 import time
 
 log = logging.getLogger(__name__)
@@ -130,7 +131,7 @@ class Collector:
 
     # ---------------- 主流程 ----------------
     def sync(self, session_limit: int = 500, per_session: int = 300,
-             force: bool = False) -> dict:
+             force: bool = False, transcribe: bool = False) -> dict:
         stats = {
             "会话扫描": 0, "会话更新": 0, "新增消息": 0,
             "非文本跳过": 0, "空正文": 0, "自己发送": 0, "跳过类型": {},
@@ -143,7 +144,12 @@ class Collector:
         self.store.set_meta("self_username", self.self_username)
         self.store.set_meta("self_nickname", self.self_nickname)
 
-        sessions = self.source.sessions(limit=session_limit)
+        # 1) 先拿本地缓存的名字，减少逐个查昵称
+        known_names = self.store.contact_names() if hasattr(self.store, "contact_names") else {}
+        try:
+            sessions = self.source.sessions(limit=session_limit, known_names=known_names)
+        except TypeError:      # 数据源不支持缓存参数（比如测试替身）
+            sessions = self.source.sessions(limit=session_limit)
         for session in sessions:
             username = session["username"]
             known = self.store.session_synced_time(username)
@@ -162,6 +168,12 @@ class Collector:
             last_time = float(session.get("last_time") or 0)
             if not force and known is not None and last_time == known:
                 continue          # 这个会话没有新动静，跳过拉取
+
+            # 没有未读的会话不会出现在概览里，没必要拉消息；
+            # 一次全量采集里这类通常占九成，是主要的耗时来源。
+            if not force and int(session.get("unread") or 0) <= 0:
+                self.store.mark_session_synced(username, last_time)
+                continue
 
             rows = self.source.messages(username, limit=per_session)
             if not rows:
@@ -192,6 +204,17 @@ class Collector:
             if changed or skipped_here:
                 stats["会话更新"] += 1
 
+            # 语音转文字：只处理「有未读」的会话，而且每条只转一次（结果缓存）
+            if transcribe:
+                done = self._transcribe_voices(username, batch)
+                if done:
+                    stats["语音转写"] = stats.get("语音转写", 0) + done
+
+        # 把这一轮解析出来的会话名存到本地缓存，下次就不用再逐个查昵称了。
+        resolved = getattr(self.source, "resolved_names", None)
+        if resolved and hasattr(self.store, "save_contact_names"):
+            stats["名字缓存"] = self.store.save_contact_names(resolved)
+
         # 未读清单：精确模式下每次整体重建，保证和微信当前状态一致。
         # 区分「读不到」和「本来就是空的」——全读完了也是有效结果，不能因此回退。
         loader = getattr(self.source, "unread_map", None)
@@ -221,3 +244,49 @@ class Collector:
 
         self.store.set_meta("last_sync", time.time())
         return stats
+
+    # ---------------- 语音转文字 ----------------
+    def _transcribe_voices(self, username: str, batch: list) -> int:
+        """把这一批里的语音消息转成文字，结果按 (会话, local_id) 缓存。
+
+        - 只处理对方发来的语音（自己的话不需要读）
+        - 已经转过的直接跳过，不会每次采集都重跑
+        - 每次最多转 voice_max 条，避免一次卡太久
+        """
+        from . import voice
+
+        usable, reason = voice.available()
+        if not usable:
+            if not getattr(self, "_voice_warned", False):
+                log.warning("语音转文字不可用（%s），语音保持原样。", reason)
+                self._voice_warned = True
+            return 0
+
+        voice_max = int((self.cfg.get("voice") or {}).get("max_per_session") or 5)
+        model_size = (self.cfg.get("voice") or {}).get("model")
+        already = self.store.voice_texts(username) if hasattr(self.store, "voice_texts") else {}
+        out_dir = voice.cache_dir()
+
+        done = 0
+        for item in reversed(batch):          # 从最新的开始转，用户更关心最新的
+            if done >= voice_max:
+                break
+            if item.get("msg_type") != "语音" or item.get("is_self"):
+                continue
+            local_id = int(item.get("local_id") or 0)
+            if not local_id or local_id in already:
+                continue
+            silk = self.source.voice_file(username, local_id, out_dir)
+            if not silk:
+                continue
+            text = voice.transcribe_silk(silk, model_size=model_size)
+            try:
+                os.remove(silk)
+            except OSError:
+                pass
+            if text:
+                self.store.save_voice_text(username, local_id, text)
+                already[local_id] = text
+                done += 1
+                log.info("语音转写 %s#%s → %s", username, local_id, text[:40])
+        return done

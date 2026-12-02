@@ -145,6 +145,13 @@ DEFAULT_CONFIG = {
         "max_penalty": 32,      # 最多扣多少
     },
 
+    # ---------------- 语音转文字 ----------------
+    "voice": {
+        "enabled": False,       # 默认关：首次启用要下载识别模型
+        "model": "small",       # tiny / base / small / medium
+        "max_per_session": 5,   # 每次采集每个会话最多转几条
+    },
+
     # ---------------- 分级 ----------------
     "sensitivity": "balanced",
     "tiers": {"p0": 80, "p1": 60, "p2": 40},

@@ -139,6 +139,38 @@ def cmd_sessions(args) -> int:
     return 0
 
 
+def cmd_transcribe(args) -> int:
+    """把历史语音消息补转成文字（结果会缓存，不会重复转）。"""
+    cfg = _load_cfg(args.config)
+    usable, reason = _voice_available()
+    if not usable:
+        print(f"[语音识别不可用] {reason}")
+        print("安装：pip install pilk faster-whisper")
+        return 1
+    store = _open_store(args.db)
+    source = open_source(db_dir=args.db_dir)
+    try:
+        from .transcribe import run as run_transcribe
+
+        def progress(index, total, username, local_id):
+            print(f"  [{index}/{total}] {username}#{local_id} …", end="", flush=True)
+
+        stats = run_transcribe(store, source, cfg,
+                               session_filter=args.session,
+                               limit_sessions=args.limit_sessions,
+                               on_progress=progress)
+        print()
+        print(f"候选 {stats['候选']} 条，成功转写 {stats['转写']} 条，失败 {stats['失败']} 条")
+    finally:
+        store.close()
+    return 0
+
+
+def _voice_available():
+    from . import voice
+    return voice.available()
+
+
 def cmd_collect(args) -> int:
     cfg = _load_cfg(args.config)
     collector, store = _build_collector(args, cfg)
@@ -147,6 +179,7 @@ def cmd_collect(args) -> int:
             session_limit=args.session_limit,
             per_session=args.per_session,
             force=args.force,
+            transcribe=_want_transcribe(args, cfg),
         )
     except SourceError as e:
         store.close()
@@ -177,6 +210,7 @@ def cmd_digest(args) -> int:
                     session_limit=args.session_limit,
                     per_session=args.per_session,
                     force=False,
+                        transcribe=_want_transcribe(args, cfg),
                 )
                 skipped = stats["非文本跳过"] + stats.get("空正文", 0)
                 if skipped:
@@ -379,12 +413,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--session-limit", type=int, default=500)
     sp.add_argument("--per-session", type=int, default=300)
     sp.add_argument("--force", action="store_true", help="忽略增量检查，全量拉取")
+    sp.add_argument("--transcribe", action="store_true",
+                    help="把语音消息转成文字（本地识别，首次会下载模型）")
     sp.set_defaults(func=cmd_collect)
 
     sp = sub.add_parser("digest", parents=[common], help="采集并打印未读概览")
     sp.add_argument("--session-limit", type=int, default=500)
     sp.add_argument("--per-session", type=int, default=300)
     sp.add_argument("--no-collect", action="store_true", help="只用已有数据打分")
+    sp.add_argument("--transcribe", action="store_true",
+                    help="把语音消息转成文字（本地识别，首次会下载模型）")
     sp.set_defaults(func=cmd_digest)
 
     sp = sub.add_parser("handle", parents=[common], help="把会话标记为已处理")
@@ -419,6 +457,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--renderer", default="auto", choices=["auto", "qt", "tk"],
                     help="渲染器：auto 优先 PyQt6（渐变光晕），没装就退回 Tk")
     sp.set_defaults(func=cmd_widget)
+
+    sp = sub.add_parser("transcribe", parents=[common],
+                        help="把历史语音消息转成文字（本地识别）")
+    sp.add_argument("--session", default=None, help="只处理名字包含该字符串的会话")
+    sp.add_argument("--limit-sessions", type=int, default=0, help="最多处理几个会话")
+    sp.set_defaults(func=cmd_transcribe)
 
     return p
 

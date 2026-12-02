@@ -428,6 +428,36 @@ python -m wechat_triage widget        桌面火花挂件（未读越多填得越
 
 ---
 
+## 语音消息转文字（可选）
+
+语音消息默认只显示「[语音]」。装上两个可选依赖后，可以把语音转成文字，
+和普通消息一样参与打分和预览——**全程本地，音频不会离开你的电脑**。
+
+```bat
+.venv\Scripts\python.exe -m pip install pilk faster-whisper
+```
+
+然后补转历史语音（只处理有未读的会话，结果会缓存）：
+
+```bat
+.venv\Scripts\python.exe -m wechat_triage transcribe
+```
+
+想每次采集都顺带转新语音，加 `--transcribe`，或者在 `triage.json` 里常开：
+
+```json
+"voice": {"enabled": true, "model": "small", "max_per_session": 5}
+```
+
+- 模型可选 `tiny` / `base` / `small` / `medium`：越大越准，也越慢
+- 默认 `small`，CPU 上一条 2~5 秒的语音约 2~4 秒
+- 首次使用会自动下载模型（约 460MB）；国内网络默认走 hf-mirror 镜像，
+  也可以自己设 `HF_ENDPOINT`
+- 识别结果按「会话 + 消息 id」缓存，同一条语音只转一次
+
+> 识别是本地模型，口语、方言、嘈杂环境下会有错字，适合快速判断「要不要回」，
+> 不适合当作逐字准确的转写。
+
 ## 已知限制
 
 | 限制 | 说明 |

@@ -86,16 +86,25 @@ def build_sessions(store, cfg: dict, now: float = None) -> list:
                 continue
 
         last_self = store.last_self_time(username)
+        # 语音转写结果（如果开过语音识别）：{local_id: 文本}
+        voice_map = store.voice_texts(username) if hasattr(store, "voice_texts") else {}
         inputs = []
         for index, m in enumerate(window, start=1):
             # 必须在确定窗口后过滤，否则语音/图片会把已读文本挤进未读。
-            if (m.get("msg_type") or "文本") not in TEXT_TYPES or not (m.get("content") or "").strip():
+            msg_type = m.get("msg_type") or "文本"
+            content = (m.get("content") or "").strip()
+            if msg_type == "语音":
+                # 有转写结果就当成文本参与打分/预览；没有就维持占位、跳过
+                content = (voice_map.get(int(m.get("local_id") or 0)) or "").strip()
+                if not content:
+                    continue
+            elif msg_type not in TEXT_TYPES or not content:
                 continue
             create_time = float(m.get("create_time") or 0)
             inputs.append(MessageInput(
-                content=m.get("content") or "",
+                content=content,
                 sender=m.get("sender") or "",
-                msg_type=m.get("msg_type") or "文本",
+                msg_type=msg_type,
                 create_time=create_time,
                 is_group=is_group,
                 is_self=bool(m.get("is_self")),

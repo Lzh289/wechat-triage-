@@ -53,6 +53,20 @@ CREATE TABLE IF NOT EXISTS contact_tags (
     PRIMARY KEY (username, tag)
 );
 
+CREATE TABLE IF NOT EXISTS contacts (
+    username   TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    updated_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS voice_texts (
+    username   TEXT NOT NULL,
+    local_id   INTEGER NOT NULL,
+    text       TEXT NOT NULL,
+    created_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (username, local_id)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     k TEXT PRIMARY KEY,
     v TEXT
@@ -245,6 +259,30 @@ class Store:
             ).fetchall()
         return {int(r["local_id"]) for r in rows}
 
+    # ---------------- 会话名字缓存 ----------------
+    def contact_names(self) -> dict:
+        """本地缓存的 username -> 显示名，避免每次采集都重新查昵称。"""
+        with self._lock:
+            rows = self._conn.execute("SELECT username, name FROM contacts").fetchall()
+        return {r["username"]: r["name"] for r in rows}
+
+    def save_contact_names(self, mapping: dict) -> int:
+        if not mapping:
+            return 0
+        now = time.time()
+        payload = [(u, n, now) for u, n in mapping.items() if u and n]
+        if not payload:
+            return 0
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO contacts (username, name, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(username) DO UPDATE SET name=excluded.name, "
+                "updated_at=excluded.updated_at",
+                payload,
+            )
+            self._conn.commit()
+        return len(payload)
+
     # ---------------- 微信联系人标签 ----------------
     def replace_contact_tags(self, mapping: dict) -> int:
         with self._lock:
@@ -256,6 +294,30 @@ class Store:
                 )
             self._conn.commit()
             return len(rows)
+
+    # ---------------- 语音转写缓存 ----------------
+    def voice_texts(self, username: str = None) -> dict:
+        """返回 {(username, local_id): 文本} 或某个会话的 {local_id: 文本}。"""
+        with self._lock:
+            if username:
+                rows = self._conn.execute(
+                    "SELECT local_id, text FROM voice_texts WHERE username=?", (username,)
+                ).fetchall()
+                return {int(r["local_id"]): r["text"] for r in rows}
+            rows = self._conn.execute("SELECT username, local_id, text FROM voice_texts").fetchall()
+        return {(r["username"], int(r["local_id"])): r["text"] for r in rows}
+
+    def save_voice_text(self, username: str, local_id: int, text: str) -> None:
+        if not text:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO voice_texts (username, local_id, text, created_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(username, local_id) DO UPDATE SET "
+                "text=excluded.text, created_at=excluded.created_at",
+                (username, int(local_id), text, time.time()),
+            )
+            self._conn.commit()
 
     def tags_of(self, username: str) -> list:
         """按写入顺序返回标签。
