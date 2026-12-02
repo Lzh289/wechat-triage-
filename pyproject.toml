@@ -22,6 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+widget = ["PyQt6>=6.4"]
 dev = []
 
 [project.scripts]
@@ -32,4 +33,4 @@ wechat-triage-panel = "wechat_triage.panel:main"
 include = ["wechat_triage*"]
 
 [tool.setuptools.package-data]
-wechat_triage = ["web/*"]
+wechat_triage = ["web/*", "assets/*"]
