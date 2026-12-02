@@ -135,6 +135,35 @@ start.bat
 
 ---
 
+## 桌面火花挂件
+
+不想开网页也能知道「有没有该回的消息」——桌面上放一朵小火花：
+
+![桌面挂件](docs/screenshots/widget.png)
+
+| 状态 | 表现 |
+|---|---|
+| 没有未读 | 只有灰色轮廓，**中间是透明的**，能看见后面的桌面 |
+| 有未读 | 从底部往上填，越满颜色越深（浅橙 → 橙红） |
+| 填满 | 轮廓开始抖动、火星上升、颜色呼吸——一眼就知道「该回消息了」 |
+
+```bat
+REM 默认 50 条填满，每 60 秒刷新
+python -m wechat_triage widget
+REM 20 条就烧起来
+python -m wechat_triage widget --capacity 20
+REM 大一点
+python -m wechat_triage widget --size 220
+```
+
+- 拖动可以移动位置，**下次打开还在原处**
+- 右键菜单：立即刷新 / 显示未读数 / 退出
+- 双击：显示或隐藏未读数字
+- 采集在后台线程，窗口不会卡；和面板同时开也不冲突
+- 纯标准库 Tkinter，没有新增依赖
+
+---
+
 ## 工作原理
 
 ### 「未读」是怎么定义的
@@ -367,7 +396,7 @@ python -m wechat_triage sessions      列出微信会话（用于填白名单）
 python -m wechat_triage collect       只采集不打分
 python -m wechat_triage init          生成默认配置
 python -m wechat_triage import-tags   导入微信联系人标签（加 --dry-run 只预演）
-python -m wechat_triage handle 王总   本机忽略某个会话的当前未读
+python -m wechat_triage widget        桌面火花挂件（未读越多填得越满）
 ```
 
 ---

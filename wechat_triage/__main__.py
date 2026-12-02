@@ -297,6 +297,25 @@ def cmd_import_tags(args) -> int:
 
 
 # ---------------- 入口 ----------------
+def cmd_widget(args) -> int:
+    """桌面火花挂件：未读越多，火花填得越满，满了开始燃烧。"""
+    _load_cfg(args.config)
+    store = _open_store(args.db)
+    try:
+        from .widget import FlameWidget
+        widget = FlameWidget(
+            store, args.config,
+            capacity=args.capacity,
+            interval=args.interval,
+            size=args.size,
+            source_kwargs={"db_dir": args.db_dir, "kind": args.source},
+            auto_collect=not args.no_collect,
+        )
+        return widget.run()
+    finally:
+        store.close()
+
+
 def cmd_panel(args) -> int:
     """一键启动：起服务 + 打开应用窗口，关窗即退出（等同 start.bat）。"""
     from .panel import main as panel_main
@@ -376,6 +395,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="从微信联系人标签导入标签与分配")
     sp.add_argument("--dry-run", action="store_true", help="只看结果，不写入配置")
     sp.set_defaults(func=cmd_import_tags)
+    sp = sub.add_parser("widget", parents=[common],
+                        help="桌面火花挂件：未读越多填得越满，满了就燃烧")
+    sp.add_argument("--capacity", type=int, default=50, help="多少条未读填满（默认 50）")
+    sp.add_argument("--interval", type=float, default=60.0, help="自动刷新间隔秒（默认 60）")
+    sp.add_argument("--size", type=int, default=170, help="挂件大小像素（默认 170）")
+    sp.add_argument("--no-collect", action="store_true", help="只读缓存，不主动采集")
+    sp.set_defaults(func=cmd_widget)
+
     return p
 
 
