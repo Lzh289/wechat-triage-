@@ -36,12 +36,23 @@ if errorlevel 1 (
     exit /b 1
 )
 
+echo Starting the flame widget...
+REM --no-collect: the panel below does the collecting, the widget just reads.
+start "" /b "%VPY%" -m wechat_triage widget --no-collect --interval 15
+echo.
+
 echo Starting... a panel window will open shortly.
 echo Close that window to stop everything.
 echo.
 
 "%VPY%" -m wechat_triage.panel %*
 set "RC=%ERRORLEVEL%"
+
+REM panel closed -> stop the widget started above as well
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='pythonw.exe'\" -ErrorAction SilentlyContinue | ForEach-Object {" ^
+  "  if ($_.CommandLine -and $_.CommandLine -match 'wechat_triage widget') {" ^
+  "    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }" >nul 2>nul
 
 if not "%RC%"=="0" (
     echo.
