@@ -171,6 +171,14 @@ def _voice_available():
     return voice.available()
 
 
+def cmd_doctor(args) -> int:
+    """体检：配置 / 数据源 / 本地缓存，直接给出下一步。"""
+    from .doctor import run as run_doctor
+    result = run_doctor(db_dir=args.db_dir, db_path=args.db,
+                        config_path=args.config)
+    return 0 if result["ok"] else 1
+
+
 def cmd_collect(args) -> int:
     cfg = _load_cfg(args.config)
     collector, store = _build_collector(args, cfg)
@@ -463,6 +471,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--session", default=None, help="只处理名字包含该字符串的会话")
     sp.add_argument("--limit-sessions", type=int, default=0, help="最多处理几个会话")
     sp.set_defaults(func=cmd_transcribe)
+
+    sp = sub.add_parser("doctor", parents=[common],
+                        help="体检：检查配置/数据源/缓存，告诉你怎么修")
+    sp.set_defaults(func=cmd_doctor)
 
     return p
 

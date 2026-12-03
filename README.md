@@ -483,6 +483,37 @@ python -m wechat_triage widget        桌面火花挂件（未读越多填得越
 > 识别是本地模型，口语、方言、嘈杂环境下会有错字，适合快速判断「要不要回」，
 > 不适合当作逐字准确的转写。
 
+## 数据采集失败？先跑体检
+
+面板弹「采集失败」时不用猜，跑一次体检，它会逐项告诉你缺什么、下一步怎么修：
+
+`at
+.venv\Scripts\python.exe -m wechat_triage doctor
+`
+
+它会检查：配置文件、数据源（明文还是加密）、本地缓存新旧，并在最后给出可以照抄的命令。
+
+### macOS 上前提：必须先解密
+
+macOS 上微信的数据库是加密的（SQLCipher），本程序**只读、不解密**。
+如果体检显示「密文」，说明你指到了微信的原始数据目录（db_storage），需要先导出明文：
+
+1. 用现成工具取密钥并解密（wxq、wechat-mac-export 等；macOS 读密钥通常需要
+   重新签名微信或调整 SIP，按工具文档来）
+2. 解密出明文目录后，指向它重新启动：
+
+`ash
+python -m wechat_triage panel --db-dir ~/somewhere/decrypted/db_storage
+`
+
+3. 再跑一次体检确认：
+
+`ash
+python -m wechat_triage doctor --db-dir ~/somewhere/decrypted/db_storage
+`
+
+面板里遇到同样的错误会直接弹出引导页，步骤与上面一致。
+
 ## 已知限制
 
 | 限制 | 说明 |
