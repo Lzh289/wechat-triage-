@@ -27,13 +27,15 @@
       <p>这个程序是<b>只读</b>的，它不解密——微信自己的 <code>.db</code> 是加密的
         （SQLCipher），开场不是 <code>SQLite format 3</code> 就是还没解密。</p>
       <ol>
-        <li>用现成工具导出<b>明文</b>目录：<code>wxq</code>（pip 安装）、
-          <code>wechat-mac-export</code>；Windows 上通常不需要手动解密。</li>
-        <li>确认目录里有 <code>db_storage/session/session.db</code>，
-          且文件开头是明文的 SQLite 头。</li>
-        <li>用解密出来的目录重新启动：<br>
-          <code>python -m wechat_triage panel --db-dir &lt;解密后的目录&gt;</code></li>
+        <li>如果这就是你自己的电脑（macOS）：装一次解密依赖<br>
+          <code>python -m pip install wxq</code></li>
+        <li>让程序自己解密并准备目录（会从微信进程取密钥，首次可能要授权）<br>
+          <code>python -m wechat_triage prepare</code></li>
+        <li>之后重启面板即可，会自动使用解密好的目录<br>
+          <code>python -m wechat_triage panel</code></li>
       </ol>
+      <p class="guide-note">已经有别人解密好的目录？直接指向它：
+        <code>python -m wechat_triage panel --db-dir &lt;解密后的目录&gt;</code></p>
       <p class="guide-note">还不确定哪里出问题？运行体检命令，它会逐项告诉你：
         <code>python -m wechat_triage doctor --db-dir &lt;目录&gt;</code></p>
       <p class="guide-detail" id="encrypted-guide-detail"></p>

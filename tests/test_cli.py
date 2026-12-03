@@ -16,7 +16,7 @@ from wechat_triage.__main__ import _is_our_config, _load_cfg, build_parser
 
 # README / 文档里承诺存在的子命令
 DOCUMENTED_COMMANDS = {"init", "sessions", "collect", "digest", "handle", "serve", "panel",
-                       "import-tags", "widget", "transcribe", "doctor"}
+                       "import-tags", "widget", "transcribe", "doctor", "prepare"}
 
 
 class TestParser(unittest.TestCase):

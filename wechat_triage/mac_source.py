@@ -155,6 +155,16 @@ def resolve_db_dir(db_dir: str = None) -> str:
     多个候选里只要有一个读不了（权限/被打断），不应该连累其它候选，
     所以逐个试、记下最后一个错误，全都失败时再抛出来。
     """
+    if not db_dir:
+        # 本程序 prepare 解密出来的目录优先（那是明文，能直接读）
+        try:
+            from .prepare import output_root
+
+            prepared = output_root()
+            if prepared and find_accounts(prepared):
+                return prepared
+        except Exception:          # 没装 wxq 或目录不存在都不影响正常流程
+            pass
     candidates = [os.path.expanduser(db_dir)] if db_dir else default_db_roots()
     last_error = None
     for root in candidates:
@@ -227,10 +237,12 @@ class MacSource:
         if encrypted:
             raise SourceError(
                 "数据库还是加密状态（开头不是 SQLite 头），需要先解密。\n"
-                "macOS 上取密钥要读微信进程内存（且微信需重新签名），建议用现成工具：\n"
-                "  · wxq（pip 安装，支持 macOS/Windows/Linux）\n"
-                "  · wechat-decrypt / wechat-mac-export（GitHub）\n"
-                "解密出 db_storage 目录后，用 --db-dir <目录> 重新运行。\n"
+                "最快的做法是让本程序自己解密（需要 wxq）：\n"
+                "  python -m pip install wxq\n"
+                "  python -m wechat_triage prepare\n"
+                "  python -m wechat_triage panel\n"
+                "也可以自己用 wxq / wechat-mac-export 解密出 db_storage，\n"
+                "再用 --db-dir <目录> 重新运行。\n"
                 f"例如：{os.path.relpath(encrypted[0], base)} 仍然是密文。"
             )
         self._connected = True

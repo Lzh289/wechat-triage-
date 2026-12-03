@@ -171,6 +171,12 @@ def _voice_available():
     return voice.available()
 
 
+def cmd_prepare(args) -> int:
+    """一键准备数据：用 wxq 取密钥并解密到本程序目录（macOS 用）。"""
+    from .prepare import run as run_prepare
+    return run_prepare(db_dir=args.db_dir, out_dir=args.out, force=args.force)
+
+
 def cmd_doctor(args) -> int:
     """体检：配置 / 数据源 / 本地缓存，直接给出下一步。"""
     from .doctor import run as run_doctor
@@ -475,6 +481,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("doctor", parents=[common],
                         help="体检：检查配置/数据源/缓存，告诉你怎么修")
     sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("prepare", parents=[common],
+                        help="一键准备数据：取密钥并解密（macOS 需要 wxq）")
+    sp.add_argument("--out", default=None, help="解密输出目录（默认 ~/.wechat_triage/decrypted）")
+    sp.add_argument("--force", action="store_true", help="重新提取密钥")
+    sp.set_defaults(func=cmd_prepare)
 
     return p
 

@@ -135,6 +135,16 @@ def run(db_dir: str = None, db_path: str = None, config_path: str = None,
         config_info["error"] = str(e)
 
     # ---------------- 数据源 ----------------
+    if not db_dir:
+        # 没显式指定时，看看 prepare 有没有准备好明文目录
+        try:
+            from .prepare import output_root
+
+            prepared = output_root()
+            if prepared and inspect_data_dir(prepared)["plaintext"]:
+                db_dir = prepared
+        except Exception:
+            pass
     data = inspect_data_dir(db_dir) if db_dir else {
         "path": "", "db_storage": "", "databases": [], "plaintext": [],
         "encrypted": [], "error": ""}

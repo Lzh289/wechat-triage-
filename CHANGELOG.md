@@ -1,5 +1,35 @@
 # 更新日志
 
+## v2.8.0 — 2026-12-03
+
+### macOS 变成两条命令，不用再去读别人的 GitHub
+
+以前 Mac 用户要先找到第三方解密工具、读它的文档、自己记命令。现在：
+
+`ash
+python -m pip install wxq
+python -m wechat_triage prepare
+python -m wechat_triage panel
+`
+
+prepare 做四件事：
+
+1. 自动找到微信数据目录
+2. 从微信进程内存取密钥（调用 wxq 的平台扫描器；macOS 会尝试自动重新签名）
+3. 把所有库（含 -wal）按原目录结构解密到 ~/.wechat_triage/decrypted/
+4. 之后 doctor / panel / collect 自动使用这个目录，不用再传 --db-dir
+
+- 失败提示按平台区分：Windows 会说明「不需要 prepare，直接用 wechatauto」，
+  macOS/Linux 给出权限与 sudo 提示
+- 面板的加密引导页改成同样的三步，而不是只列工具名
+- README 的 macOS 章节改成三步走；快速开始顶部也不再让人去翻别的仓库
+
+测试：新增 9 个用例（镜像目录、跳过无密钥库、单库失败不影响其它、
+WAL 一起解、自动检测）；微信 307 全部通过。
+
+> 说明：本机是 Windows，prepare 的 wxq 取密钥路径在 Windows 上实测需要管理员权限
+> （未提权时扫不到），macOS 上未实测；解码/落盘逻辑用假 wxq 模块做了完整覆盖。
+
 ## v2.7.1 — 2026-12-03
 
 ### README：快速开始就提醒 macOS 要先解密

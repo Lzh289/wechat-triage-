@@ -46,10 +46,11 @@
 ## 怎么用（三分钟）
 
 > **macOS 用户先看这里。** 下面这套三分钟流程是 Windows 的：Windows 版会自己从
-> 微信进程里取密钥读库，**不需要手动解密**。macOS 上微信库是加密的，本程序只读、
-> 不解密，照 Windows 步骤走会在「重新采集」时报
-> 「数据库还是加密状态」——那就说明还没解密。
-> 请直接跳到 [macOS 怎么用](#macos-怎么用)：先用工具解密，再用 --db-dir 指向解密目录。
+> 微信进程里取密钥读库，**不需要额外步骤**。macOS 上微信库是加密的，照 Windows
+> 步骤走会在「重新采集」时报「数据库还是加密状态」。
+> macOS 只需要多两条命令（连别的仓库都不用看）：
+> pip install wxq → python -m wechat_triage prepare，
+> 然后照常启动即可。详见 [macOS 怎么用](#macos-怎么用)。
 
 ### 0. 准备
 
@@ -376,26 +377,52 @@ python -m wechat_triage digest --source wecom --db-dir <解密后的目录>
 所以本项目除了「取密钥 + 解密」这一步，其余代码是跨平台的——CI 里 3 个 Ubuntu
 任务全绿就是证据。
 
-用法是两步：
+用法三步，前两步只做一次，全程不需要去读别的仓库：
 
-**1. 用现成工具解密 `db_storage`**（这些实现都经过真机验证）：
+**1. 装一次解密依赖**
 
-- [wxq](https://pypi.org/project/wxq/) —— Python 原生，支持 macOS / Windows / Linux
-- [wechat-decrypt](https://gitea.com/josephdavis/wechat-decrypt) —— 三平台密钥扫描
-- [wechat-mac-export](https://github.com/rmqg/wechat-mac-export) —— macOS 专用导出
+```bash
+python -m pip install wxq
+```
 
-> macOS 的额外门槛：SIP 会拒绝 `task_for_pid`，所以要先给微信重新签名，
-> 才能读它的进程内存取密钥。上面几个工具都写了具体步骤。
+**2. 让本程序自己解密**
 
-**2. 指向解密后的目录**：
+```bash
+python -m wechat_triage prepare
+```
+
+它会自动找到微信数据目录、从微信进程取密钥、把所有库（含 `-wal`）解密到
+`~/.wechat_triage/decrypted/`。macOS 的额外门槛是 SIP 会拒绝 `task_for_pid`，
+需要先给微信重新签名才能读进程内存——`wxq` 会尝试自动处理；
+失败时会提示「允许终端完全磁盘访问 / 用 sudo 重试」。
+
+**3. 启动**
+
+```bash
+python -m wechat_triage panel
+```
+
+之后**不需要再传 `--db-dir`**：程序会优先使用 `prepare` 解好的目录。
+想强制重新取密钥（换账号、微信升级后）加 `--force`：
+
+```bash
+python -m wechat_triage prepare --force
+```
+
+### 已经有别人解密好的目录？
+
+直接指过去就行，目录结构和微信原版一致
+（`<账号>/db_storage/{session,message}/...`），指到上一层或账号目录本身都认：
 
 ```bash
 python -m wechat_triage sessions --db-dir ~/解密输出目录
-python -m wechat_triage serve    --db-dir ~/解密输出目录
+python -m wechat_triage panel    --db-dir ~/解密输出目录
 ```
 
-目录结构和微信原版一致（`<账号>/db_storage/{contact,session,message_0}.db`）即可，
-指到上一层或账号目录本身都认。
+### 不想用 wxq？
+
+也可以自己用别的工具（[wechat-mac-export](https://github.com/rmqg/wechat-mac-export) 等）
+解密出明文 `db_storage`，再用 `--db-dir` 指过去。本程序只读，不关心是哪个工具解出来的。
 
 ### 为什么不在本项目里自己实现解密
 
